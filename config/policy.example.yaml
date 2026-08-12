@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "defaults": {"decision": "review"},
+  "scan": {
+    "roots": ["/"],
+    "exclude_paths": ["/System/**", "/Volumes/**"],
+    "min_file_bytes": 1073741824,
+    "min_directory_bytes": 1073741824,
+    "cross_filesystems": false,
+    "include_docker": true
+  },
+  "docker": {
+    "protected_compose_projects": ["important-stack"],
+    "protected_resource_ids": ["exact-volume-or-image-id"]
+  },
+  "rules": [
+    {
+      "id": "protect-important-project",
+      "decision": "protect",
+      "selectors": {"paths": ["~/projects/important/**"]}
+    },
+    {
+      "id": "eligible-old-cache",
+      "decision": "cleanup",
+      "selectors": {
+        "categories": ["cache"],
+        "min_size_bytes": 1073741824,
+        "min_age_days": 30
+      }
+    }
+  ]
+}

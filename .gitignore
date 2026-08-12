@@ -1,0 +1,17 @@
+.DS_Store
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# Machine-specific preferences and generated governance artifacts
+config/policy.local.yaml
+reports/
+state/
+manifests/
+logs/
+quarantine/

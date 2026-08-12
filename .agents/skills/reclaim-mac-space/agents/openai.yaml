@@ -1,0 +1,7 @@
+interface:
+  display_name: "Reclaim Mac Space"
+  short_description: "Audit and reclaim Mac disk space safely"
+  default_prompt: "Use $reclaim-mac-space to audit my Mac and recommend safe disk-space cleanup."
+
+policy:
+  allow_implicit_invocation: false

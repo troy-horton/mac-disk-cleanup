@@ -1,0 +1,144 @@
+{
+  "version": 1,
+  "defaults": {
+    "decision": "review"
+  },
+  "scan": {
+    "roots": ["/"],
+    "exclude_paths": [
+      "/System/**",
+      "/bin/**",
+      "/sbin/**",
+      "/usr/bin/**",
+      "/usr/sbin/**",
+      "/dev/**",
+      "/private/var/db/**",
+      "/private/var/vm/**",
+      "/Volumes/**",
+      "./reports/**",
+      "./state/**",
+      "./manifests/**",
+      "./logs/**",
+      "./quarantine/**"
+    ],
+    "min_file_bytes": 1073741824,
+    "min_directory_bytes": 1073741824,
+    "cross_filesystems": false,
+    "include_docker": true
+  },
+  "docker": {
+    "protected_compose_projects": [
+      "sitelens",
+      "vinyx"
+    ],
+    "protected_resource_ids": []
+  },
+  "rules": [
+    {
+      "id": "protect-personal-documents",
+      "decision": "protect",
+      "selectors": {
+        "paths": [
+          "~/Desktop/**",
+          "~/Documents/**",
+          "~/Movies/**",
+          "~/Music/**",
+          "~/Pictures/**"
+        ]
+      }
+    },
+    {
+      "id": "protect-kept-development-assets",
+      "decision": "protect",
+      "selectors": {
+        "paths": [
+          "~/Library/Developer/CoreSimulator",
+          "~/Library/Developer/CoreSimulator/Devices",
+          "~/Library/Developer/CoreSimulator/Devices/**",
+          "/Library/Developer/CoreSimulator",
+          "/Library/Developer/CoreSimulator/Images",
+          "/Library/Developer/CoreSimulator/Images/**",
+          "~/.ollama",
+          "~/.ollama/models",
+          "~/.ollama/models/**",
+          "~/Library/Application Support/com.apple.wallpaper",
+          "~/Library/Application Support/com.apple.wallpaper/**",
+          "/opt/homebrew/share/android-commandlinetools",
+          "/opt/homebrew/share/android-commandlinetools/**"
+        ]
+      }
+    },
+    {
+      "id": "protect-kept-applications-and-downloads",
+      "decision": "protect",
+      "selectors": {
+        "paths": [
+          "/Applications",
+          "/Applications/**",
+          "~/Applications",
+          "~/Applications/**",
+          "~/Downloads",
+          "~/Downloads/**"
+        ]
+      }
+    },
+    {
+      "id": "cleanup-approved-rebuildable-hotspots",
+      "decision": "cleanup",
+      "selectors": {
+        "paths": [
+          "~/.gradle",
+          "~/.npm",
+          "~/Library/Developer/Xcode/DerivedData",
+          "/private/tmp/sitelens-phase2-derived/Build",
+          "/private/tmp/sitelens-phase4-derived/Build"
+        ],
+        "categories": [
+          "package-cache",
+          "xcode-derived-data",
+          "build-output"
+        ]
+      }
+    },
+    {
+      "id": "cleanup-coresimulator-cache",
+      "decision": "cleanup",
+      "selectors": {
+        "paths": ["/Library/Developer/CoreSimulator/Caches"],
+        "categories": ["ios-simulator"]
+      }
+    },
+    {
+      "id": "cleanup-sitelens-e2e-images",
+      "decision": "cleanup",
+      "selectors": {
+        "categories": ["docker-image"],
+        "docker_projects": ["sitelens-e2e"]
+      }
+    },
+    {
+      "id": "cleanup-large-private-buildkit-cache",
+      "decision": "cleanup",
+      "selectors": {
+        "categories": ["docker-build-cache"]
+      }
+    },
+    {
+      "id": "review-rebuildable-data",
+      "decision": "review",
+      "selectors": {
+        "categories": [
+          "cache",
+          "log"
+        ]
+      }
+    },
+    {
+      "id": "review-downloads",
+      "decision": "review",
+      "selectors": {
+        "categories": ["downloads", "archive", "installer"]
+      }
+    }
+  ]
+}
