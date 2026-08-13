@@ -8,6 +8,7 @@ from .util import human_bytes
 def inventory_markdown(inventory: dict[str, Any]) -> str:
     totals = inventory.get("totals", {})
     docker = inventory.get("docker", {})
+    snapshots = inventory.get("snapshots", {})
     lines = [
         "# Mac disk inventory",
         "",
@@ -22,7 +23,8 @@ def inventory_markdown(inventory: dict[str, Any]) -> str:
         f"- Allocated bytes observed: {human_bytes(int(totals.get('allocated_size', 0)))}",
         f"- Reportable items: {len(inventory.get('items', []))}",
         f"- Docker available: {bool(docker.get('available'))}",
-        f"- Permission/coverage notes: {len(inventory.get('errors', [])) + len(docker.get('errors', []))}",
+        f"- Time Machine snapshots available: {bool(snapshots.get('available'))}",
+        f"- Permission/coverage notes: {len(inventory.get('errors', [])) + len(docker.get('errors', [])) + len(snapshots.get('errors', []))}",
         "",
         "## Largest reportable items",
         "",
@@ -35,7 +37,11 @@ def inventory_markdown(inventory: dict[str, Any]) -> str:
             f"| `{item['id']}` | {item.get('category', 'unknown')} | "
             f"{human_bytes(int(item.get('allocated_size', 0)))} | `{target}` |"
         )
-    errors = [*inventory.get("errors", []), *docker.get("errors", [])]
+    errors = [
+        *inventory.get("errors", []),
+        *docker.get("errors", []),
+        *snapshots.get("errors", []),
+    ]
     if errors:
         lines.extend(["", "## Coverage gaps", ""])
         for error in errors[:200]:

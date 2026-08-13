@@ -2,12 +2,18 @@ from __future__ import annotations
 
 import os
 
+from .android import is_avd_snapshot_path, system_image_package
+
 
 def categorize_path(path: str, kind: str) -> str:
     normalized = os.path.normpath(path)
     lowered = normalized.lower()
     name = os.path.basename(lowered)
 
+    if system_image_package(normalized) is not None:
+        return "android-system-image"
+    if is_avd_snapshot_path(normalized):
+        return "android-avd-snapshot"
     if "/.trash/" in f"{lowered}/" or lowered.endswith("/.trash"):
         return "trash"
     if "/downloads/" in f"{lowered}/" or lowered.endswith("/downloads"):

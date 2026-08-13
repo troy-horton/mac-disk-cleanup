@@ -24,7 +24,8 @@
     "min_file_bytes": 1073741824,
     "min_directory_bytes": 1073741824,
     "cross_filesystems": false,
-    "include_docker": true
+    "include_docker": true,
+    "include_time_machine_snapshots": true
   },
   "docker": {
     "protected_compose_projects": [
@@ -64,7 +65,28 @@
           "~/Library/Application Support/com.apple.wallpaper",
           "~/Library/Application Support/com.apple.wallpaper/**",
           "/opt/homebrew/share/android-commandlinetools",
-          "/opt/homebrew/share/android-commandlinetools/**"
+          "/opt/homebrew/share/android-commandlinetools/**",
+          "~/Library/Android/sdk/cmdline-tools",
+          "~/Library/Android/sdk/cmdline-tools/**",
+          "~/Library/Android/sdk/platform-tools",
+          "~/Library/Android/sdk/platform-tools/**",
+          "~/Library/Android/sdk/emulator",
+          "~/Library/Android/sdk/emulator/**",
+          "~/Library/Android/sdk/system-images/android-34",
+          "~/Library/Android/sdk/system-images/android-34/**",
+          "~/Library/Android/sdk/system-images/android-35",
+          "~/Library/Android/sdk/system-images/android-35/**",
+          "~/Library/Android/sdk/system-images/android-36.1",
+          "~/Library/Android/sdk/system-images/android-36.1/**",
+          "~/Library/Android/sdk/ndk/27.1.12297006",
+          "~/Library/Android/sdk/ndk/27.1.12297006/**",
+          "~/.android/avd/Pixel_Tablet.ini",
+          "~/.android/avd/Pixel_Tablet.avd",
+          "~/.android/avd/goblin-smoke-arm64-v8a.ini",
+          "~/.android/avd/goblin-smoke-arm64-v8a.avd",
+          "~/.android/avd/Medium_Phone.ini",
+          "~/.android/avd/Medium_Phone.avd",
+          "~/.android/avd/Medium_Phone.avd/**"
         ]
       }
     },
@@ -101,6 +123,44 @@
       }
     },
     {
+      "id": "cleanup-approved-next-round-rebuildables",
+      "decision": "cleanup",
+      "selectors": {
+        "paths": [
+          "~/projects/cre_mobile_toolbox_light/node_modules",
+          "~/projects/cre_mobile_toolbox_light/android/app/build",
+          "~/projects/cre_mobile_toolbox_app/node_modules",
+          "~/projects/cre_mobile_toolbox_app/android/app/build",
+          "~/projects/cre_mobile_toolbox_app/ios/Pods",
+          "~/Library/Caches/com.microsoft.VSCode.ShipIt",
+          "~/Library/Caches/CocoaPods",
+          "~/Library/Caches/Google/Chrome/Profile 2/Cache",
+          "~/Library/Application Support/com.docker.install/in_progress",
+          "~/Library/Android/sdk/system-images/android-32/google_apis/arm64-v8a",
+          "~/Library/Android/sdk/system-images/android-37.0/google_apis_playstore_ps16k/arm64-v8a"
+        ]
+      }
+    },
+    {
+      "id": "cleanup-approved-safe-regenerated-data",
+      "decision": "cleanup",
+      "selectors": {
+        "paths": [
+          "~/Library/Application Support/Google/Chrome/OptGuideOnDeviceModel",
+          "~/.android/avd/Pixel_Tablet.avd/snapshots",
+          "~/.android/avd/goblin-smoke-arm64-v8a.avd/snapshots"
+        ]
+      }
+    },
+    {
+      "id": "cleanup-approved-time-machine-snapshot",
+      "decision": "cleanup",
+      "selectors": {
+        "categories": ["time-machine-snapshot"],
+        "resource_ids": ["FBBDCC30-082A-432C-9135-E78CBFB8FF2C"]
+      }
+    },
+    {
       "id": "cleanup-coresimulator-cache",
       "decision": "cleanup",
       "selectors": {
@@ -117,6 +177,28 @@
       }
     },
     {
+      "id": "cleanup-approved-unused-docker-images",
+      "decision": "cleanup",
+      "selectors": {
+        "categories": ["docker-image"],
+        "docker_resource_ids": [
+          "sha256:398d5431e35579e5d89eb21ad3d1c042ef00a55b17476a25f77d63780954248f",
+          "sha256:a20da5ed985471b6402e3a6fc900361f07ef457823ee7ad65425ce4ed5e9b39e",
+          "sha256:0e094a8a8f88ad84a49b4fafbdb8fb254c4c2429d929e2cfa4134302e8c212de",
+          "sha256:4de888478c753acd468f0f49954bae102e29eeefe3a2cb15d71f0bbed5d8fced",
+          "sha256:b584652ed1b9bc0411174f911eba895809d68324cb2b151e3aca27e912a178d0",
+          "sha256:7c1a8a9a47c780ed0f983770a662f80deb115d95cce3e2daa3d12115b8cd28f0"
+        ]
+      }
+    },
+    {
+      "id": "cleanup-approved-goblin-generated-output",
+      "decision": "cleanup",
+      "selectors": {
+        "paths": ["~/projects/goblin-factory/generated"]
+      }
+    },
+    {
       "id": "cleanup-large-private-buildkit-cache",
       "decision": "cleanup",
       "selectors": {
@@ -128,7 +210,6 @@
       "decision": "review",
       "selectors": {
         "categories": [
-          "cache",
           "log"
         ]
       }

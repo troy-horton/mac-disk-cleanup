@@ -49,6 +49,17 @@ def _preconditions(source: dict[str, Any]) -> dict[str, Any]:
         "running": bool(source.get("running")),
         "hard_protected": bool(source.get("hard_protected")),
     }
+    if source.get("resource_type") == "apfs-snapshot":
+        preconditions.update(
+            {
+                "snapshot_volume": source.get("snapshot_volume"),
+                "snapshot_uuid": source.get("snapshot_uuid"),
+                "snapshot_name": source.get("snapshot_name"),
+                "snapshot_date": source.get("snapshot_date"),
+                "snapshot_xid": source.get("snapshot_xid"),
+                "snapshot_purgeable": bool(source.get("snapshot_purgeable")),
+            }
+        )
     if source.get("docker_kind") == "build-cache":
         preconditions.update(
             {
@@ -122,7 +133,7 @@ def create_manifest(
     filesystem_targets = [
         (item["candidate_id"], item["action"]["target"])
         for item in items
-        if item["action"]["type"] == "trash_path"
+        if item.get("source_item", {}).get("resource_type") == "filesystem"
     ]
     for index, (left_id, left_path) in enumerate(filesystem_targets):
         for right_id, right_path in filesystem_targets[index + 1 :]:

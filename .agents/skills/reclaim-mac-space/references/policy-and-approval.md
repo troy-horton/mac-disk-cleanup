@@ -29,13 +29,20 @@ applies across all rules.
 ## Manifest approval
 
 Bind a manifest to inventory, recommendations, policy digest, exact action,
-preconditions, creation time, and expiry. Require the user to approve exact
-candidate IDs and confirm the exact manifest ID in the current interaction.
+preconditions, creation time, and expiry. Require the user to approve either
+exact candidate IDs or the entire immutable manifest by its exact ID in the
+current interaction. Whole-manifest approval must expand to and record every
+exact candidate ID; it is not permission to add or discover new targets.
 
 Invalidate approval when the manifest expires, policy changes, target identity or
 metadata changes, the resource becomes protected/in use, or any target becomes
 ambiguous. Old chats, prior runs, cleanup rules, and scheduled tasks are not
 current approval.
+
+Bind local Time Machine snapshot cleanup to an exact purgeable snapshot UUID,
+name, date, XID, and APFS volume. Use Time Machine's native exact-date operation
+after deriving the date from the canonical name; never thin all snapshots or
+remove OS update/non-purgeable snapshots.
 
 ## Execution reporting
 

@@ -7,10 +7,12 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable
 
+from .android import system_image_package
 from .errors import ManifestError, SafetyError
 from .docker import collect_buildkit, collect_docker, normalize_buildkit_inventory
 from .manifest import validate_manifest, validate_manifest_digest
 from .policy import Policy, is_hard_protected_path, normalized_path, path_is_within
+from .snapshots import collect_apfs_snapshots, time_machine_snapshot_date
 from .util import digest, isoformat, stable_id, utc_now
 
 Runner = Callable[[list[str]], subprocess.CompletedProcess[str]]
@@ -341,6 +343,135 @@ def _execute_simulator_cache(
     }
 
 
+def _execute_android_sdk_package(
+    manifest_item: dict[str, Any],
+    policy: Policy,
+    runner: Runner,
+    *,
+    repo_root: str,
+    home: str,
+    allow_irreversible: bool,
+) -> dict[str, Any]:
+    if not allow_irreversible:
+        raise SafetyError(
+            "Android SDK package removal is irreversible; pass --allow-irreversible "
+            "after reviewing the warning"
+        )
+    action = manifest_item["action"]
+    target = action.get("target")
+    if action.get("type") != "android_uninstall_sdk_package" or not isinstance(target, str):
+        raise SafetyError("unsupported Android SDK action")
+    package = system_image_package(target)
+    if package is None:
+        raise SafetyError("Android SDK target is not an exact system-image package")
+    sdk_root, package_id = package
+    if action.get("sdk_root") != sdk_root or action.get("package_id") != package_id:
+        raise SafetyError("Android SDK action does not match the target package identity")
+
+    validated_target, _ = _validate_filesystem_item(
+        manifest_item, policy, repo_root=repo_root, home=home
+    )
+    sdkmanager = os.path.join(sdk_root, "cmdline-tools", "latest", "bin", "sdkmanager")
+    if not os.path.isfile(sdkmanager) or not os.access(sdkmanager, os.X_OK):
+        raise SafetyError(f"Android sdkmanager is unavailable or not executable: {sdkmanager}")
+    removed = runner(
+        [sdkmanager, f"--sdk_root={sdk_root}", "--uninstall", package_id]
+    )
+    if removed.returncode != 0:
+        raise SafetyError(f"Android SDK package removal failed: {removed.stderr.strip()}")
+    if os.path.lexists(validated_target):
+        raise SafetyError("Android sdkmanager reported success but the exact package remains")
+    return {
+        "package_id": package_id,
+        "sdk_root": sdk_root,
+        "original_path": validated_target,
+        "removed": True,
+        "stdout": removed.stdout.strip(),
+    }
+
+
+def _execute_apfs_snapshot(
+    manifest_item: dict[str, Any],
+    policy: Policy,
+    runner: Runner,
+    *,
+    allow_irreversible: bool,
+) -> dict[str, Any]:
+    if not allow_irreversible:
+        raise SafetyError(
+            "APFS snapshot deletion is irreversible; pass --allow-irreversible "
+            "after reviewing the warning"
+        )
+    action = manifest_item["action"]
+    snapshot_uuid = action.get("target")
+    volume = action.get("volume")
+    snapshot_date = action.get("snapshot_date")
+    preconditions = manifest_item.get("preconditions") or {}
+    source_item = manifest_item.get("source_item") or {}
+    if (
+        action.get("type") != "delete_apfs_snapshot"
+        or not isinstance(snapshot_uuid, str)
+        or not snapshot_uuid
+        or not isinstance(volume, str)
+        or not volume
+        or not isinstance(snapshot_date, str)
+        or not snapshot_date
+        or preconditions.get("snapshot_uuid") != snapshot_uuid
+        or preconditions.get("snapshot_volume") != volume
+        or preconditions.get("snapshot_date") != snapshot_date
+        or source_item.get("resource_id") != snapshot_uuid
+    ):
+        raise SafetyError("APFS snapshot action does not match manifest source evidence")
+
+    current = collect_apfs_snapshots(volume=volume, runner=runner)
+    if not current.get("available") or current.get("errors"):
+        raise SafetyError("cannot establish current APFS snapshot state safely")
+    matches = [
+        item
+        for item in current.get("items", [])
+        if item.get("snapshot_uuid") == snapshot_uuid
+    ]
+    if len(matches) != 1:
+        raise SafetyError("APFS snapshot is missing or ambiguous")
+    current_item = matches[0]
+    expected = {
+        "snapshot_volume": current_item.get("snapshot_volume"),
+        "snapshot_uuid": current_item.get("snapshot_uuid"),
+        "snapshot_name": current_item.get("snapshot_name"),
+        "snapshot_date": current_item.get("snapshot_date"),
+        "snapshot_xid": current_item.get("snapshot_xid"),
+        "snapshot_purgeable": bool(current_item.get("snapshot_purgeable")),
+    }
+    for field, actual in expected.items():
+        if preconditions.get(field) != actual:
+            raise SafetyError(f"APFS snapshot changed since planning ({field})")
+    decision, _ = policy.evaluate(current_item)
+    if current_item.get("hard_protected") or decision != "cleanup":
+        raise SafetyError("current APFS snapshot state or policy blocks deletion")
+    if time_machine_snapshot_date(str(current_item.get("snapshot_name") or "")) != snapshot_date:
+        raise SafetyError("Time Machine snapshot date does not match its exact name")
+
+    removed = runner(["tmutil", "deletelocalsnapshots", snapshot_date])
+    if removed.returncode != 0:
+        raise SafetyError(f"APFS snapshot deletion failed: {removed.stderr.strip()}")
+    recheck = collect_apfs_snapshots(volume=volume, runner=runner)
+    if not recheck.get("available") or recheck.get("errors"):
+        raise SafetyError("cannot verify APFS snapshot deletion")
+    if any(
+        item.get("snapshot_uuid") == snapshot_uuid
+        for item in recheck.get("items", [])
+    ):
+        raise SafetyError("diskutil reported success but the exact APFS snapshot remains")
+    return {
+        "snapshot_deleted": True,
+        "snapshot_uuid": snapshot_uuid,
+        "snapshot_name": current_item.get("snapshot_name"),
+        "snapshot_date": snapshot_date,
+        "snapshot_volume": volume,
+        "stdout": removed.stdout.strip(),
+    }
+
+
 def _ordered_approved_ids(
     manifest_items: dict[str, dict[str, Any]], approved_ids: set[str]
 ) -> list[str]:
@@ -442,6 +573,22 @@ def execute_manifest(
                     home=home,
                     allow_irreversible=allow_irreversible,
                 )
+            elif item["action"]["type"] == "android_uninstall_sdk_package":
+                detail = _execute_android_sdk_package(
+                    item,
+                    policy,
+                    run,
+                    repo_root=repo_root,
+                    home=home,
+                    allow_irreversible=allow_irreversible,
+                )
+            elif item["action"]["type"] == "delete_apfs_snapshot":
+                detail = _execute_apfs_snapshot(
+                    item,
+                    policy,
+                    run,
+                    allow_irreversible=allow_irreversible,
+                )
             else:
                 raise SafetyError(f"unsupported action: {item['action']['type']}")
             results.append(
@@ -499,7 +646,17 @@ def verify_execution(manifest: dict[str, Any], execution: dict[str, Any]) -> dic
             outcomes.append({"candidate_id": candidate_id, "verified": False, "reason": "execution failed"})
             continue
         detail = result.get("detail") or {}
-        if "original_path" in detail:
+        if detail.get("snapshot_deleted") is True:
+            verified = True
+            reason = "exact APFS snapshot deletion was revalidated"
+        elif detail.get("removed") is True and "original_path" in detail:
+            verified = not os.path.lexists(detail["original_path"])
+            reason = (
+                "Android SDK package is absent"
+                if verified
+                else "Android SDK package path still exists"
+            )
+        elif "original_path" in detail:
             original_absent = not os.path.lexists(detail["original_path"])
             destination_present = os.path.lexists(detail.get("destination", ""))
             verified = original_absent and destination_present

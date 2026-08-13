@@ -711,6 +711,106 @@ class ExecutionTests(unittest.TestCase):
                 ]],
             )
 
+    def test_android_system_image_uses_exact_sdkmanager_package(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            sdk_root = base / "sdk"
+            sdkmanager = sdk_root / "cmdline-tools" / "latest" / "bin" / "sdkmanager"
+            sdkmanager.parent.mkdir(parents=True)
+            sdkmanager.write_text("synthetic tool", encoding="utf-8")
+            sdkmanager.chmod(0o755)
+            package = (
+                sdk_root
+                / "system-images"
+                / "android-32"
+                / "google_apis"
+                / "arm64-v8a"
+            )
+            package.mkdir(parents=True)
+            (package / "system.img").write_bytes(b"image")
+            retired = base / "retired-package"
+            policy = make_policy(
+                str(package),
+                rules=[
+                    {
+                        "id": "cleanup-system-image",
+                        "decision": "cleanup",
+                        "selectors": {"paths": [str(package)]},
+                    }
+                ],
+            )
+            manifest, candidate_id = _build_file_manifest(package, policy, str(package))
+            commands: list[list[str]] = []
+
+            def runner(command: list[str]) -> subprocess.CompletedProcess[str]:
+                commands.append(command)
+                expected = [
+                    str(sdkmanager),
+                    f"--sdk_root={sdk_root}",
+                    "--uninstall",
+                    "system-images;android-32;google_apis;arm64-v8a",
+                ]
+                if command == expected:
+                    package.rename(retired)
+                    return subprocess.CompletedProcess(command, 0, "removed\n", "")
+                return subprocess.CompletedProcess(command, 1, "", "unexpected command")
+
+            execution = execute_manifest(
+                manifest,
+                policy,
+                {candidate_id},
+                confirm_manifest_id=manifest["manifest_id"],
+                repo_root=str(base / "repo"),
+                home=str(base / "home"),
+                trash_dir=str(base),
+                allow_irreversible=True,
+                runner=runner,
+            )
+            self.assertEqual(execution["results"][0]["status"], "completed")
+            self.assertEqual(len(commands), 1)
+            verification = verify_execution(manifest, execution)
+            self.assertTrue(verification["outcomes"][0]["verified"])
+            self.assertEqual(
+                verification["outcomes"][0]["reason"], "Android SDK package is absent"
+            )
+
+    def test_android_system_image_requires_irreversible_confirmation(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            package = (
+                base
+                / "sdk"
+                / "system-images"
+                / "android-32"
+                / "google_apis"
+                / "arm64-v8a"
+            )
+            package.mkdir(parents=True)
+            (package / "system.img").write_bytes(b"image")
+            policy = make_policy(
+                str(package),
+                rules=[
+                    {
+                        "id": "cleanup-system-image",
+                        "decision": "cleanup",
+                        "selectors": {"paths": [str(package)]},
+                    }
+                ],
+            )
+            manifest, candidate_id = _build_file_manifest(package, policy, str(package))
+            execution = execute_manifest(
+                manifest,
+                policy,
+                {candidate_id},
+                confirm_manifest_id=manifest["manifest_id"],
+                repo_root=str(base / "repo"),
+                home=str(base / "home"),
+                trash_dir=str(base),
+            )
+            self.assertEqual(execution["results"][0]["status"], "failed")
+            self.assertIn("irreversible", execution["results"][0]["error"])
+            self.assertTrue(package.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

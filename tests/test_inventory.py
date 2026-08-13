@@ -83,6 +83,56 @@ class InventoryTests(unittest.TestCase):
             self.assertFalse(root_item["complete"])
             self.assertTrue(root_item["hard_protected"])
 
+    def test_android_system_image_package_gets_scoped_native_action(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package = (
+                root
+                / "sdk"
+                / "system-images"
+                / "android-37.0"
+                / "google_apis_playstore_ps16k"
+                / "arm64-v8a"
+            )
+            package.mkdir(parents=True)
+            (package / "system.img").write_bytes(b"image")
+            policy = make_policy(
+                str(root),
+                rules=[
+                    {
+                        "id": "cleanup-exact-package",
+                        "decision": "cleanup",
+                        "selectors": {"paths": [str(package)]},
+                    }
+                ],
+            )
+            recommendations = build_recommendations(scan_filesystem(policy), policy)
+            candidate = next(
+                item
+                for item in recommendations["recommendations"]
+                if item.get("path") == str(package)
+            )
+            self.assertEqual(candidate["category"], "android-system-image")
+            self.assertEqual(candidate["risk"], "medium")
+            self.assertEqual(candidate["action"]["type"], "android_uninstall_sdk_package")
+            self.assertEqual(
+                candidate["action"]["package_id"],
+                "system-images;android-37.0;google_apis_playstore_ps16k;arm64-v8a",
+            )
+
+    def test_android_avd_snapshot_is_separate_from_avd(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            avd = root / ".android" / "avd" / "tablet.avd"
+            snapshot = avd / "snapshots" / "default_boot"
+            snapshot.mkdir(parents=True)
+            (snapshot / "ram.img").write_bytes(b"snapshot")
+            policy = make_policy(str(root))
+            inventory = scan_filesystem(policy)
+            by_path = {item.get("path"): item for item in inventory["items"]}
+            self.assertEqual(by_path[str(snapshot)]["category"], "android-avd-snapshot")
+            self.assertNotEqual(by_path[str(avd)]["category"], "android-avd-snapshot")
+
 
 if __name__ == "__main__":
     unittest.main()

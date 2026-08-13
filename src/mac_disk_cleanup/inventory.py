@@ -205,3 +205,16 @@ def inventory_with_docker(inventory: dict[str, Any], docker: dict[str, Any]) -> 
     result["items"].sort(key=lambda item: (-int(item.get("allocated_size", 0)), item["id"]))
     result["inventory_digest"] = digest({key: value for key, value in result.items() if key != "inventory_digest"})
     return result
+
+
+def inventory_with_snapshots(
+    inventory: dict[str, Any], snapshots: dict[str, Any]
+) -> dict[str, Any]:
+    result = dict(inventory)
+    result["snapshots"] = snapshots
+    result["items"] = [*inventory.get("items", []), *snapshots.get("items", [])]
+    result["items"].sort(key=lambda item: (-int(item.get("allocated_size", 0)), item["id"]))
+    result["inventory_digest"] = digest(
+        {key: value for key, value in result.items() if key != "inventory_digest"}
+    )
+    return result

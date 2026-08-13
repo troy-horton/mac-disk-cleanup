@@ -10,10 +10,12 @@ from .docker import collect_docker
 from .errors import CleanupError, ManifestError
 from .execution import execute_manifest, verify_execution
 from .inventory import inventory_with_docker, scan_filesystem
+from .inventory import inventory_with_snapshots
 from .manifest import create_manifest, validate_artifact_digest
 from .policy import load_policy
 from .recommend import build_recommendations
 from .report import inventory_markdown, manifest_markdown, recommendations_markdown
+from .snapshots import collect_apfs_snapshots
 from .util import atomic_write_json, atomic_write_text, load_json, parse_ids
 
 
@@ -44,6 +46,11 @@ def build_parser() -> argparse.ArgumentParser:
     _add_policy_argument(audit)
     audit.add_argument("--root", action="append", help="Override scan roots; repeat as needed")
     audit.add_argument("--include-docker", action=argparse.BooleanOptionalAction, default=None)
+    audit.add_argument(
+        "--include-time-machine-snapshots",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+    )
     audit.add_argument("--output", required=True, metavar="DIRECTORY")
 
     recommend = subparsers.add_parser("recommend", help="Classify inventory with current policy")
@@ -62,8 +69,22 @@ def build_parser() -> argparse.ArgumentParser:
     execute = subparsers.add_parser("execute", help="Execute exact approved manifest entries")
     _add_policy_argument(execute)
     execute.add_argument("--manifest", required=True)
-    execute.add_argument("--approve", action="append", required=True, metavar="CANDIDATE_IDS")
-    execute.add_argument("--confirm-manifest-id", required=True)
+    approval = execute.add_mutually_exclusive_group(required=True)
+    approval.add_argument(
+        "--approve",
+        action="append",
+        metavar="CANDIDATE_IDS",
+        help="Approve exact candidate IDs; repeat or use comma-separated values",
+    )
+    approval.add_argument(
+        "--approve-manifest",
+        metavar="MANIFEST_ID",
+        help="Approve every exact item in the immutable manifest",
+    )
+    execute.add_argument(
+        "--confirm-manifest-id",
+        help="Exact manifest ID; required with --approve and implicit with --approve-manifest",
+    )
     execute.add_argument("--trash-dir", default=str(Path.home() / ".Trash"))
     execute.add_argument("--repo-root", default=os.getcwd())
     execute.add_argument("--allow-irreversible", action="store_true")
@@ -88,6 +109,13 @@ def _handle(args: argparse.Namespace) -> dict[str, Any]:
     if args.command == "audit":
         policy = _policy(args.policy)
         inventory = scan_filesystem(policy, args.root)
+        include_snapshots = (
+            bool(policy.scan.get("include_time_machine_snapshots", False))
+            if args.include_time_machine_snapshots is None
+            else args.include_time_machine_snapshots
+        )
+        if include_snapshots:
+            inventory = inventory_with_snapshots(inventory, collect_apfs_snapshots())
         include_docker = (
             bool(policy.scan.get("include_docker", True))
             if args.include_docker is None
@@ -103,7 +131,8 @@ def _handle(args: argparse.Namespace) -> dict[str, Any]:
             "report": str(output / "inventory.md"),
             "inventory_digest": inventory["inventory_digest"],
             "coverage_gaps": len(inventory.get("errors", []))
-            + len(inventory.get("docker", {}).get("errors", [])),
+            + len(inventory.get("docker", {}).get("errors", []))
+            + len(inventory.get("snapshots", {}).get("errors", [])),
         }
 
     if args.command == "recommend":
@@ -146,11 +175,29 @@ def _handle(args: argparse.Namespace) -> dict[str, Any]:
     if args.command == "execute":
         policy = _policy(args.policy)
         manifest = load_json(args.manifest)
+        if args.approve_manifest:
+            if args.confirm_manifest_id and args.confirm_manifest_id != args.approve_manifest:
+                raise ManifestError(
+                    "--confirm-manifest-id conflicts with --approve-manifest"
+                )
+            approved_ids = {
+                str(item.get("candidate_id"))
+                for item in manifest.get("items", [])
+                if isinstance(item, dict) and item.get("candidate_id")
+            }
+            confirm_manifest_id = args.approve_manifest
+        else:
+            if not args.confirm_manifest_id:
+                raise ManifestError(
+                    "--confirm-manifest-id is required when approving individual candidates"
+                )
+            approved_ids = parse_ids(args.approve)
+            confirm_manifest_id = args.confirm_manifest_id
         execution = execute_manifest(
             manifest,
             policy,
-            parse_ids(args.approve),
-            confirm_manifest_id=args.confirm_manifest_id,
+            approved_ids,
+            confirm_manifest_id=confirm_manifest_id,
             repo_root=args.repo_root,
             home=str(Path.home()),
             trash_dir=args.trash_dir,

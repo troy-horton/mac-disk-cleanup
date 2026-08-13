@@ -173,6 +173,10 @@ class DockerTests(unittest.TestCase):
             self.assertEqual(by_id["private-cache"]["allocated_size"], 1_250_000_000)
             self.assertEqual(by_id["shared-cache"]["allocated_size"], 0)
             self.assertEqual(by_id["shared-cache"]["logical_size"], 500_000_000)
+            self.assertTrue(by_id["shared-cache"]["hard_protected"])
+            self.assertIn(
+                "buildkit-shared-with-image", by_id["shared-cache"]["protected_by"]
+            )
             self.assertTrue(by_id["active-cache"]["hard_protected"])
             self.assertEqual(by_id["private-cache"]["buildkit_builder"], "desktop-linux")
 

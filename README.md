@@ -102,8 +102,19 @@ expiry.
 
 ## Execute interactively
 
-Provide the exact manifest ID and only the candidate IDs approved in the current
-interaction:
+Approve the entire immutable manifest by its content-addressed ID:
+
+```bash
+mac-disk-cleanup execute \
+  --policy config/policy.yaml \
+  --manifest manifests/current.json \
+  --approve-manifest manifest-example-id \
+  --output logs/current-execution.json
+```
+
+The execution record expands and stores every exact candidate ID from the
+manifest. For partial execution, approve only named candidates and separately
+confirm the manifest ID:
 
 ```bash
 mac-disk-cleanup execute \
@@ -125,11 +136,32 @@ Filesystem cleanup moves items to `~/.Trash` by default. An alternate
 resource. BuildKit cleanup revalidates the builder, cache ID, size, type,
 mutability, sharing, and reclaimability before using an exact `id=<cache-id>`
 filter; its `--force` flag only suppresses Docker's prompt after manifest
-approval. Broad builder or system pruning remains forbidden.
+approval. BuildKit records shared with images are protected because exact cache
+pruning cannot release their image-owned bytes. Broad builder or system pruning
+remains forbidden.
+
+Manifest-wide approval does not weaken any execution gate: expired or modified
+manifests, changed policy or targets, and protected resources still fail closed.
+If any selected action is irreversible, `--allow-irreversible` is still required.
+
+Purgeable Time Machine local snapshots are inventoried by exact APFS UUID, name,
+date, XID, and volume. Cleanup revalidates all identity fields, derives the exact
+date only from the canonical snapshot name, uses `tmutil deletelocalsnapshots`
+for that date, and checks that the UUID is absent afterward. OS update and
+non-purgeable snapshots are hard-protected. APFS does not expose unique snapshot
+bytes in this inventory, so snapshot recovery is reported separately from
+estimated candidate bytes.
 
 CoreSimulator dyld caches use Apple's scoped `simctl runtime dyld_shared_cache
 remove --all` operation. This preserves simulator devices and runtime images;
 the caches are regenerated when needed.
+
+Exact Android system-image packages use `sdkmanager --uninstall` with the SDK
+root and package ID derived from the inventoried package directory. The action
+revalidates the complete directory snapshot immediately before execution and
+verifies that the exact package path is gone afterward. Android AVD quick-boot
+snapshot directories remain separate, reversible Trash candidates; neither
+action removes AVD definitions or userdata.
 
 ## Schedule weekly recommendations
 

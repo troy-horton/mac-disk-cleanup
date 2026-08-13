@@ -31,6 +31,7 @@ ALLOWED_SELECTOR_KEYS = {
     "kinds",
     "docker_projects",
     "docker_resource_ids",
+    "resource_ids",
     "min_size_bytes",
     "min_age_days",
 }
@@ -141,7 +142,14 @@ def validate_policy_data(data: dict[str, Any]) -> None:
         unknown = set(selectors) - ALLOWED_SELECTOR_KEYS
         if unknown:
             raise PolicyError(f"rule {rule_id}: unknown selectors: {', '.join(sorted(unknown))}")
-        for field in ("paths", "categories", "kinds", "docker_projects", "docker_resource_ids"):
+        for field in (
+            "paths",
+            "categories",
+            "kinds",
+            "docker_projects",
+            "docker_resource_ids",
+            "resource_ids",
+        ):
             if field in selectors:
                 _string_list(selectors[field], f"rule {rule_id}.{field}")
         for field in ("min_size_bytes", "min_age_days"):
@@ -208,6 +216,7 @@ def _rule_matches(
         "kinds": "kind",
         "docker_projects": "docker_project",
         "docker_resource_ids": "resource_id",
+        "resource_ids": "resource_id",
     }
     for selector, item_field in list_fields.items():
         if selector in selectors and item.get(item_field) not in selectors[selector]:

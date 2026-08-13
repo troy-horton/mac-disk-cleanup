@@ -16,7 +16,8 @@ Choose exactly one mode from the user's request:
 - `recommend`: explain existing inventory using current policy; make no changes.
 - `preferences`: propose a narrow policy diff; save only after the user reviews it.
 - `plan`: create an expiring manifest for exact eligible candidate IDs; do not execute it.
-- `execute`: execute only IDs the user explicitly approves from one current manifest.
+- `execute`: execute either the exact IDs the user approves or every item in one
+  immutable manifest the user explicitly approves by manifest ID.
 - `verify`: verify one execution record against its manifest.
 
 If the request is ambiguous between `plan` and `execute`, stop after `plan`.
@@ -68,10 +69,13 @@ If the request is ambiguous between `plan` and `execute`, stop after `plan`.
    ```
 
 7. For `execute`, read [policy-and-approval.md](references/policy-and-approval.md),
-   display the exact manifest ID and selected actions, and require the user to
-   approve candidate IDs in the current interaction. Then run `execute` with the
-   exact `--approve` values and `--confirm-manifest-id`. Do not add
-   `--allow-irreversible` unless the user separately approves that warning.
+   display the exact manifest ID and selected actions. Accept either exact
+   candidate IDs or an explicit approval of the entire immutable manifest in the
+   current interaction. For whole-manifest approval, run `execute` with
+   `--approve-manifest <manifest-id>`; the CLI expands and records every exact ID.
+   For partial approval, use the exact `--approve` values and
+   `--confirm-manifest-id`. Do not add `--allow-irreversible` unless the user
+   separately approves that warning.
 
 8. For `verify`, run `verify` with the exact manifest and execution record. Report
    estimated verified bytes separately from actual filesystem free-space changes.

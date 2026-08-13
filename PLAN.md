@@ -61,8 +61,9 @@ active domain. Its workflow should be:
 5. In `preferences` mode, translate the user's decisions into a proposed policy
    diff and request review before saving.
 6. In `plan` mode, generate a manifest but make no system changes.
-7. In `execute` mode, require explicit manifest-item approval, revalidate each
-   item, and stop on drift or ambiguity.
+7. In `execute` mode, require explicit approval of exact manifest items or of the
+   immutable manifest as a whole, revalidate each item, and stop on drift or
+   ambiguity.
 8. Verify actual reclaimed space and record outcomes without sensitive file
    contents.
 
@@ -274,11 +275,14 @@ mac-disk-cleanup recommend --inventory <file> --policy <file> --output <director
 mac-disk-cleanup policy validate --policy <file>
 mac-disk-cleanup plan --inventory <file> --policy <file> --select <candidate-ids>
 mac-disk-cleanup execute --manifest <file> --approve <candidate-ids>
+mac-disk-cleanup execute --manifest <file> --approve-manifest <manifest-id>
 mac-disk-cleanup verify --manifest <file>
 ```
 
 All commands except `execute` are read-only with respect to the Mac. `execute`
-accepts only manifest candidate IDs, never arbitrary paths or shell fragments.
+accepts only manifest candidate IDs or the exact content-addressed manifest ID,
+never arbitrary paths or shell fragments. Whole-manifest approval resolves to
+and records every exact candidate ID before execution.
 
 ## Recurring operation
 

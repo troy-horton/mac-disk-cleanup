@@ -154,10 +154,15 @@ def normalize_buildkit_inventory(
         shared = record.get("Shared") is True
         size = _docker_size_bytes(record.get("Size"))
         explicitly_protected = resource_id in protected_ids
-        hard_protected = not reclaimable or explicitly_protected
+        # BuildKit reports image-owned layers as shared. They may be labelled
+        # reclaimable metadata, but exact cache pruning cannot release their
+        # bytes and may leave the record in place while an image references it.
+        hard_protected = not reclaimable or shared or explicitly_protected
         reasons: list[str] = []
         if not reclaimable:
             reasons.append("buildkit-not-reclaimable")
+        if shared:
+            reasons.append("buildkit-shared-with-image")
         if explicitly_protected:
             reasons.append("protected-resource-id")
         last_used = _created_timestamp(record.get("LastUsedAt"))

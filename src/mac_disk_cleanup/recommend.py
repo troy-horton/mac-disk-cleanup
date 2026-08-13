@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .android import system_image_package
 from .policy import Policy
 from .util import digest, isoformat, utc_now
 
@@ -13,6 +14,7 @@ LOW_RISK_CATEGORIES = {
     "xcode-derived-data",
     "trash",
     "docker-build-cache",
+    "android-avd-snapshot",
 }
 MEDIUM_RISK_CATEGORIES = {
     "downloads",
@@ -23,6 +25,8 @@ MEDIUM_RISK_CATEGORIES = {
     "docker-container",
     "docker-image",
     "docker-network",
+    "android-system-image",
+    "time-machine-snapshot",
 }
 
 
@@ -40,6 +44,16 @@ def _action(item: dict[str, Any], decision: str) -> dict[str, Any] | None:
     if decision != "cleanup":
         return None
     if item.get("resource_type") == "filesystem":
+        package = system_image_package(str(item.get("path") or ""))
+        if item.get("category") == "android-system-image" and package is not None:
+            sdk_root, package_id = package
+            return {
+                "type": "android_uninstall_sdk_package",
+                "target": item.get("path"),
+                "sdk_root": sdk_root,
+                "package_id": package_id,
+                "reversible": False,
+            }
         if item.get("path") == "/Library/Developer/CoreSimulator/Caches":
             return {
                 "type": "simctl_remove_dyld_caches",
@@ -61,6 +75,15 @@ def _action(item: dict[str, Any], decision: str) -> dict[str, Any] | None:
                 "target": item.get("resource_id"),
                 "reversible": False,
             }
+    if item.get("resource_type") == "apfs-snapshot":
+        if item.get("category") == "time-machine-snapshot":
+            return {
+                "type": "delete_apfs_snapshot",
+                "target": item.get("resource_id"),
+                "volume": item.get("snapshot_volume"),
+                "snapshot_date": item.get("snapshot_date"),
+                "reversible": False,
+            }
     return None
 
 
@@ -72,6 +95,21 @@ def _explanation(item: dict[str, Any], decision: str) -> tuple[str, str]:
         return (
             "This is an exact reclaimable BuildKit cache record.",
             "Later image builds may run more slowly.",
+        )
+    if category == "android-system-image":
+        return (
+            "This is one exact Android SDK system-image package.",
+            "AVDs requiring this API image will not boot until it is reinstalled.",
+        )
+    if category == "android-avd-snapshot":
+        return (
+            "This is Android emulator quick-boot state, not the AVD definition or userdata.",
+            "The next emulator start will cold boot and recreate quick-boot state.",
+        )
+    if category == "time-machine-snapshot":
+        return (
+            "This is one exact purgeable Time Machine APFS snapshot.",
+            "Deleting it permanently removes that local backup point; reclaimed bytes are APFS-managed.",
         )
     if category in LOW_RISK_CATEGORIES:
         return "This appears rebuildable, temporary, or already discarded.", "It may be recreated or logs may be lost."
