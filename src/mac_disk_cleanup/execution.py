@@ -474,30 +474,65 @@ def _execute_apfs_snapshot(
 
 def _ordered_approved_ids(
     manifest_items: dict[str, dict[str, Any]], approved_ids: set[str]
-) -> list[str]:
+) -> tuple[list[str], dict[str, str], dict[str, set[str]]]:
     buildkit_items = {
         candidate_id: manifest_items[candidate_id]
         for candidate_id in approved_ids
         if manifest_items[candidate_id].get("action", {}).get("type")
         == "docker_prune_build_cache"
     }
-    selected_resources = {
-        str(item.get("source_item", {}).get("resource_id") or "")
-        for item in buildkit_items.values()
+    resource_candidates = {
+        str(item.get("source_item", {}).get("resource_id") or ""): candidate_id
+        for candidate_id, item in buildkit_items.items()
     }
+    selected_resources = set(resource_candidates)
+    children_by_candidate: dict[str, set[str]] = {}
+    blocked: dict[str, str] = {}
     for candidate_id, item in buildkit_items.items():
         children = {
             str(child)
             for child in (item.get("preconditions", {}).get("buildkit_children") or [])
         }
+        children_by_candidate[candidate_id] = {
+            resource_candidates[child]
+            for child in children
+            if child in resource_candidates
+        }
         missing = children - selected_resources
         if missing:
-            raise ManifestError(
-                f"approved BuildKit cache set omits dependent records for {candidate_id}: "
+            blocked[candidate_id] = (
+                "approved BuildKit cache set omits dependent records: "
                 f"{', '.join(sorted(missing))}"
             )
 
-    remaining = dict(buildkit_items)
+    while True:
+        blocked_resources = {
+            str(buildkit_items[candidate_id].get("source_item", {}).get("resource_id") or "")
+            for candidate_id in blocked
+        }
+        newly_blocked: dict[str, str] = {}
+        for candidate_id, item in buildkit_items.items():
+            if candidate_id in blocked:
+                continue
+            children = {
+                str(child)
+                for child in (item.get("preconditions", {}).get("buildkit_children") or [])
+            }
+            unavailable = children & blocked_resources
+            if unavailable:
+                newly_blocked[candidate_id] = (
+                    "dependent BuildKit cache records are blocked: "
+                    f"{', '.join(sorted(unavailable))}"
+                )
+        if not newly_blocked:
+            break
+        blocked.update(newly_blocked)
+
+    remaining = {
+        candidate_id: item
+        for candidate_id, item in buildkit_items.items()
+        if candidate_id not in blocked
+    }
     buildkit_order: list[str] = []
     while remaining:
         remaining_resources = {
@@ -517,13 +552,19 @@ def _ordered_approved_ids(
             not in referenced_parents
         )
         if not ready:
-            raise ManifestError("BuildKit cache dependency graph contains a cycle")
+            for candidate_id in remaining:
+                blocked[candidate_id] = "BuildKit cache dependency graph contains a cycle"
+            break
         buildkit_order.extend(ready)
         for candidate_id in ready:
             del remaining[candidate_id]
 
     other_ids = sorted(approved_ids - buildkit_items.keys())
-    return [*buildkit_order, *other_ids]
+    return (
+        [*buildkit_order, *sorted(blocked), *other_ids],
+        blocked,
+        children_by_candidate,
+    )
 
 
 def execute_manifest(
@@ -549,11 +590,27 @@ def execute_manifest(
         raise ManifestError(f"approved IDs are not in the manifest: {', '.join(sorted(unknown))}")
 
     results: list[dict[str, Any]] = []
+    result_status: dict[str, str] = {}
     run = runner or _default_runner
-    for candidate_id in _ordered_approved_ids(manifest_items, approved_ids):
+    ordered_ids, blocked, children_by_candidate = _ordered_approved_ids(
+        manifest_items, approved_ids
+    )
+    for candidate_id in ordered_ids:
         item = manifest_items[candidate_id]
         started = isoformat(utc_now())
         try:
+            if candidate_id in blocked:
+                raise SafetyError(blocked[candidate_id])
+            failed_children = sorted(
+                child_id
+                for child_id in children_by_candidate.get(candidate_id, set())
+                if result_status.get(child_id) == "failed"
+            )
+            if failed_children:
+                raise SafetyError(
+                    "dependent BuildKit cache items failed: "
+                    f"{', '.join(failed_children)}"
+                )
             if item["action"]["type"] == "trash_path":
                 target, st = _validate_filesystem_item(item, policy, repo_root=repo_root, home=home)
                 destination = _move_to_trash(target, st, trash_dir, candidate_id)
@@ -600,6 +657,7 @@ def execute_manifest(
                     "detail": detail,
                 }
             )
+            result_status[candidate_id] = "completed"
         except Exception as error:
             results.append(
                 {
@@ -610,7 +668,7 @@ def execute_manifest(
                     "error": str(error),
                 }
             )
-            break
+            result_status[candidate_id] = "failed"
     record: dict[str, Any] = {
         "schema_version": 1,
         "execution_id": stable_id("execution", manifest["manifest_id"], isoformat(utc_now())),

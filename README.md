@@ -20,7 +20,9 @@ current manifest ID plus exact candidate IDs in an interactive session.
 - Docker removal is separately flagged as irreversible and never uses broad prune.
 - BuildKit cache is inventoried per builder and exact cache record. Shared cache
   bytes are not counted as directly reclaimable because images still own them.
-- Execution stops on the first drift, ambiguity, permission failure, or error.
+- Execution records drift, ambiguity, permission failures, and action errors per
+  item, then continues with independent approved items that still pass every
+  safety check.
 
 See [PLAN.md](PLAN.md) for the threat model, architecture, and acceptance criteria.
 

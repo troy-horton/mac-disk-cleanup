@@ -89,6 +89,8 @@ If the request is ambiguous between `plan` and `execute`, stop after `plan`.
   broad prune/recursive deletion commands.
 - Never treat a recommendation, cleanup policy, old message, or scheduled prompt
   as execution approval.
-- Stop after the first execution failure and preserve the execution record.
+- Record each execution failure and continue with independent approved items.
+  Do not attempt a BuildKit parent when an approved dependent record failed or
+  was blocked.
 - Prefer Trash or same-filesystem quarantine. Explain that emptying Trash is a
   separate irreversible action outside this workflow.

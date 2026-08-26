@@ -62,8 +62,8 @@ active domain. Its workflow should be:
    diff and request review before saving.
 6. In `plan` mode, generate a manifest but make no system changes.
 7. In `execute` mode, require explicit approval of exact manifest items or of the
-   immutable manifest as a whole, revalidate each item, and stop on drift or
-   ambiguity.
+   immutable manifest as a whole, revalidate each item, and record drift or
+   ambiguity as an item failure while continuing with independent safe items.
 8. Verify actual reclaimed space and record outcomes without sensitive file
    contents.
 

@@ -46,7 +46,9 @@ remove OS update/non-purgeable snapshots.
 
 ## Execution reporting
 
-Execute one item at a time and stop on the first failure. Record completed,
+Execute one item at a time. Record failures per item and continue with independent
+approved items that still pass all safety checks. Do not attempt a BuildKit parent
+when a dependent record failed, was blocked, or was omitted. Record completed,
 failed, and unattempted items truthfully. Verify path moves from the original to
 Trash/quarantine. For Docker, report command success as provisional and request a
 new read-only audit for current state.

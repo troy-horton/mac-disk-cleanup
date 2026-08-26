@@ -103,6 +103,59 @@ class ExecutionTests(unittest.TestCase):
             self.assertTrue(target.exists())
             self.assertEqual(list(trash.iterdir()), [])
 
+    def test_target_failure_does_not_stop_independent_item(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            source = base / "source"
+            source.mkdir()
+            trash = base / "trash"
+            trash.mkdir()
+            repo = base / "repo"
+            repo.mkdir()
+            targets = [source / "first.bin", source / "second.bin"]
+            for target in targets:
+                target.write_bytes(b"planned")
+            policy = make_policy(
+                str(source),
+                rules=[
+                    {
+                        "id": "cleanup-files",
+                        "decision": "cleanup",
+                        "selectors": {"paths": [str(target) for target in targets]},
+                    }
+                ],
+            )
+            inventory = scan_filesystem(policy)
+            recommendations = build_recommendations(inventory, policy)
+            candidates = {
+                item["id"]: Path(item["path"])
+                for item in recommendations["recommendations"]
+                if item.get("path") in {str(target) for target in targets}
+            }
+            manifest = create_manifest(
+                inventory, recommendations, policy, set(candidates), ttl_seconds=600
+            )
+            failed_id = sorted(candidates)[0]
+            completed_id = sorted(candidates)[1]
+            candidates[failed_id].write_bytes(b"changed after planning")
+
+            execution = execute_manifest(
+                manifest,
+                policy,
+                set(candidates),
+                confirm_manifest_id=manifest["manifest_id"],
+                repo_root=str(repo),
+                home=str(base / "home"),
+                trash_dir=str(trash),
+            )
+
+            results = {result["candidate_id"]: result for result in execution["results"]}
+            self.assertEqual(results[failed_id]["status"], "failed")
+            self.assertEqual(results[completed_id]["status"], "completed")
+            self.assertTrue(candidates[failed_id].exists())
+            self.assertFalse(candidates[completed_id].exists())
+            self.assertEqual(len(execution["results"]), 2)
+
     def test_directory_descendant_drift_fails_without_moving_directory(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
@@ -477,7 +530,7 @@ class ExecutionTests(unittest.TestCase):
                 any(command[:3] == ["docker", "buildx", "prune"] for command in commands)
             )
 
-    def test_buildkit_dependency_closure_is_required(self) -> None:
+    def test_buildkit_dependency_block_does_not_stop_independent_record(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
             policy = make_policy(
@@ -509,9 +562,21 @@ class ExecutionTests(unittest.TestCase):
                     "Size": "100MB",
                     "Type": "regular",
                 },
+                {
+                    "ID": "independent-cache",
+                    "Parents": [],
+                    "Mutable": False,
+                    "Reclaimable": True,
+                    "Shared": False,
+                    "Size": "50MB",
+                    "Type": "regular",
+                },
             ]
             items = normalize_buildkit_inventory(records, "desktop-linux", policy)
             parent = next(item for item in items if item["resource_id"] == "parent-cache")
+            independent = next(
+                item for item in items if item["resource_id"] == "independent-cache"
+            )
             inventory = {
                 "schema_version": 1,
                 "policy_digest": policy.digest,
@@ -520,22 +585,40 @@ class ExecutionTests(unittest.TestCase):
             }
             inventory["inventory_digest"] = digest(inventory)
             recommendations = build_recommendations(inventory, policy)
+            selected = {parent["id"], independent["id"]}
             manifest = create_manifest(
-                inventory, recommendations, policy, {parent["id"]}, ttl_seconds=600
+                inventory, recommendations, policy, selected, ttl_seconds=600
             )
-            with self.assertRaises(Exception) as context:
-                execute_manifest(
-                    manifest,
-                    policy,
-                    {parent["id"]},
-                    confirm_manifest_id=manifest["manifest_id"],
-                    repo_root=str(base / "repo"),
-                    home=str(base / "home"),
-                    trash_dir=str(base),
-                    allow_irreversible=True,
-                    runner=lambda command: subprocess.CompletedProcess(command, 1, "", "unused"),
-                )
-            self.assertIn("omits dependent records", str(context.exception))
+            remaining = {record["ID"]: record for record in records}
+            prune_order: list[str] = []
+
+            def runner(command: list[str]) -> subprocess.CompletedProcess[str]:
+                if command[:3] == ["docker", "buildx", "du"]:
+                    output = "\n".join(json.dumps(record) for record in remaining.values())
+                    return subprocess.CompletedProcess(command, 0, output, "")
+                if command[:3] == ["docker", "buildx", "prune"]:
+                    resource_id = command[command.index("--filter") + 1].removeprefix("id=")
+                    prune_order.append(resource_id)
+                    remaining.pop(resource_id)
+                    return subprocess.CompletedProcess(command, 0, "removed\n", "")
+                return subprocess.CompletedProcess(command, 1, "", "unexpected command")
+
+            execution = execute_manifest(
+                manifest,
+                policy,
+                selected,
+                confirm_manifest_id=manifest["manifest_id"],
+                repo_root=str(base / "repo"),
+                home=str(base / "home"),
+                trash_dir=str(base),
+                allow_irreversible=True,
+                runner=runner,
+            )
+            results = {result["candidate_id"]: result for result in execution["results"]}
+            self.assertEqual(results[parent["id"]]["status"], "failed")
+            self.assertIn("omits dependent records", results[parent["id"]]["error"])
+            self.assertEqual(results[independent["id"]]["status"], "completed")
+            self.assertEqual(prune_order, ["independent-cache"])
 
     def test_buildkit_dependencies_are_pruned_child_first(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -610,6 +693,99 @@ class ExecutionTests(unittest.TestCase):
             )
             self.assertTrue(all(result["status"] == "completed" for result in execution["results"]))
             self.assertEqual(prune_order, ["child-cache", "parent-cache"])
+
+    def test_buildkit_child_failure_blocks_parent_but_not_independent_record(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            policy = make_policy(
+                str(base),
+                rules=[
+                    {
+                        "id": "cleanup-buildkit",
+                        "decision": "cleanup",
+                        "selectors": {"categories": ["docker-build-cache"]},
+                    }
+                ],
+            )
+            records = [
+                {
+                    "ID": "parent-cache",
+                    "Parents": [],
+                    "Mutable": False,
+                    "Reclaimable": True,
+                    "Shared": False,
+                    "Size": "1GB",
+                    "Type": "regular",
+                },
+                {
+                    "ID": "child-cache",
+                    "Parents": ["parent-cache"],
+                    "Mutable": False,
+                    "Reclaimable": True,
+                    "Shared": False,
+                    "Size": "100MB",
+                    "Type": "regular",
+                },
+                {
+                    "ID": "independent-cache",
+                    "Parents": [],
+                    "Mutable": False,
+                    "Reclaimable": True,
+                    "Shared": False,
+                    "Size": "50MB",
+                    "Type": "regular",
+                },
+            ]
+            items = normalize_buildkit_inventory(records, "desktop-linux", policy)
+            item_by_resource = {item["resource_id"]: item for item in items}
+            inventory = {
+                "schema_version": 1,
+                "policy_digest": policy.digest,
+                "items": items,
+                "docker": {"available": True, "items": items, "errors": []},
+            }
+            inventory["inventory_digest"] = digest(inventory)
+            recommendations = build_recommendations(inventory, policy)
+            selected = {item["id"] for item in items}
+            manifest = create_manifest(
+                inventory, recommendations, policy, selected, ttl_seconds=600
+            )
+            remaining = {record["ID"]: record for record in records}
+            prune_order: list[str] = []
+
+            def runner(command: list[str]) -> subprocess.CompletedProcess[str]:
+                if command[:3] == ["docker", "buildx", "du"]:
+                    output = "\n".join(json.dumps(record) for record in remaining.values())
+                    return subprocess.CompletedProcess(command, 0, output, "")
+                if command[:3] == ["docker", "buildx", "prune"]:
+                    resource_id = command[command.index("--filter") + 1].removeprefix("id=")
+                    prune_order.append(resource_id)
+                    if resource_id == "child-cache":
+                        return subprocess.CompletedProcess(command, 1, "", "synthetic failure")
+                    remaining.pop(resource_id)
+                    return subprocess.CompletedProcess(command, 0, "removed\n", "")
+                return subprocess.CompletedProcess(command, 1, "", "unexpected command")
+
+            execution = execute_manifest(
+                manifest,
+                policy,
+                selected,
+                confirm_manifest_id=manifest["manifest_id"],
+                repo_root=str(base / "repo"),
+                home=str(base / "home"),
+                trash_dir=str(base),
+                allow_irreversible=True,
+                runner=runner,
+            )
+            results = {result["candidate_id"]: result for result in execution["results"]}
+            child_id = item_by_resource["child-cache"]["id"]
+            parent_id = item_by_resource["parent-cache"]["id"]
+            independent_id = item_by_resource["independent-cache"]["id"]
+            self.assertEqual(results[child_id]["status"], "failed")
+            self.assertEqual(results[parent_id]["status"], "failed")
+            self.assertIn("dependent BuildKit cache items failed", results[parent_id]["error"])
+            self.assertEqual(results[independent_id]["status"], "completed")
+            self.assertEqual(set(prune_order), {"child-cache", "independent-cache"})
 
     def test_simulator_cache_uses_scoped_simctl_action(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
