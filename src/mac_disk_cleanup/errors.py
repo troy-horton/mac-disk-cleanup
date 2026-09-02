@@ -16,3 +16,13 @@ class ManifestError(CleanupError):
 
 class SafetyError(CleanupError):
     """Raised when an action violates a safety invariant."""
+
+
+class AlreadyCleanError(SafetyError):
+    """Raised when a target is already gone.
+
+    This is not a failure: something else (a prior run, Docker itself, the
+    user) already removed the exact target. Execution treats this as an
+    idempotent no-op success rather than an error, per the requirement that
+    repeated cleanup runs are safe.
+    """

@@ -414,6 +414,95 @@ The governance is ready for regular use when:
 7. Reclaimed space and failures are verified and auditable.
 8. Unit, integration, safety, and skill-validation tests pass on synthetic data.
 
+## Revision: fast analysis, AI-agent coverage, and resilience
+
+The original design above assumed a single exhaustive metadata scan of every
+configured root. In practice that scan dominated `audit` runtime (measured:
+tens of seconds just for the exclude-pattern check alone, before any real
+work, due to re-normalizing static exclude patterns on every one of
+hundreds of thousands of files visited) and made no attempt to bound scope
+to what actually matters for disk reclamation. The following changes were
+made without abandoning the gate model (inventory -> recommendation ->
+policy decision -> manifest -> approval -> revalidation -> guarded action
+-> verification) or the item schema:
+
+- `audit` now defaults to a **fast scan** (`scan_hotspots` in
+  `inventory.py`): a fixed list of known high-value locations plus a
+  bounded, pruned directory-name walk that stops descending the moment it
+  finds a regenerable subtree (`node_modules`, `build`, ...), scanned
+  concurrently with a small bounded thread pool. The original exhaustive
+  walk survives unchanged as `scan_filesystem`, selected with `--mode deep`.
+- Docker, each AI coding-agent scanner, Time Machine snapshots, and the
+  filesystem scan itself all run through one bounded, isolated, timed
+  dispatch (`providers.py`). A failure or a timeout in one source is
+  recorded as a coverage gap for that source only; it never prevents the
+  others from reporting or crashes the run.
+- New AI-agent scanners (`ai_agents/`) for Codex, Claude Code, Claude
+  Desktop, and VS Code (which also covers Copilot Chat) discover storage
+  from real installed locations and classify it: per-file chat/session
+  history (safe to age out with a `min_age_days` policy rule -- no new
+  selector syntax was needed), versus files where history and required
+  application state share one database with no safe way to split them
+  (always hard-protected, reported for visibility only).
+- Execution is now idempotent: a target that is already gone when
+  revalidated immediately before action (Docker resource not found,
+  filesystem target already deleted, BuildKit cache record already pruned)
+  is recorded as a `skipped` no-op success, not a `failed` error, and
+  `execute`'s output includes a `summary` bucketing every approved item as
+  reclaimed/skipped/failed/not_attempted.
+- A lightweight `history.jsonl` (one small JSON object per `audit`/
+  `recommend` run: category totals, per-AI-tool totals, free disk space)
+  makes category growth between runs visible via `mac-disk-cleanup
+  history`, without building a monitoring system.
+- `recommend`/`create_manifest` previously required an inventory's full
+  `policy_digest` to match the current policy, so any rule edit forced a
+  full rescan before you could see new recommendations. `Policy` now
+  exposes a second `scan_digest` covering only `scan.*` (roots, excludes,
+  size thresholds, included sources, fast-scan settings) -- the part that
+  actually determines what a scan can find. Inventories are checked
+  against `scan_digest`; only a `scan.*` change requires a new `audit`. A
+  rule-only change just needs a fresh (cheap, sub-second) `recommend`.
+  `create_manifest` still requires recommendations to match the full
+  current `policy.digest` -- rules matter for eligibility -- but that is a
+  `recommend` re-run, not a rescan.
+- `plan` gained broad selection (`--select-tool`, `--select-category`,
+  `--select-safety-class`, `--select-all-eligible`, unionable with each
+  other and with exact `--select` IDs, plus `--dry-run` to preview a match
+  without creating a manifest) so "clean up Docker" or "clean up old chat
+  history" does not require pasting dozens of candidate IDs by hand. These
+  selectors only expand to candidates already `eligible: true`; they
+  cannot grant new eligibility, and an unknown name or an empty match
+  fails closed (`manifest.py: resolve_candidate_ids`).
+- Added a "move to external storage" action as an alternative to deletion
+  for a conservative, explicit set of categories (`recommend.py:
+  RELOCATABLE_CATEGORIES` -- archives, installers, Xcode Archives,
+  Downloads, AI coding-agent chat/edit history) that are neither
+  regenerable nor latency-sensitive; a candidate is `relocatable` only when
+  it is already `eligible` under current policy, so relocation is a
+  different *action* for the same governance decision, never a looser one.
+  `plan --move-to <dir>` builds a `move_to_external_volume` action instead
+  of `trash_path` for selected candidates (`manifest.py: _move_action`),
+  and fails closed if any selected candidate is not relocatable rather
+  than silently deleting it instead. Execution
+  (`execution.py: _execute_move_to_external`) copies to a staging name
+  under the destination, verifies every byte read back against a hash of
+  the source computed during the copy (justified here specifically:
+  the source is about to be permanently removed from the primary disk, and
+  this is the only way to know the write actually landed correctly),
+  atomically renames staging into its final destination name (same
+  filesystem as the destination, so this is a true commit point), and only
+  then removes the source -- refusing the entire operation up front if a
+  symlink is found inside a directory candidate. This reuses the existing
+  drift/protected-path/policy revalidation (`_validate_filesystem_item`)
+  and the existing "already gone" idempotency and verify-by-
+  original-path-and-destination logic unchanged, rather than duplicating
+  them for a new action type.
+
+These extend the existing architecture (normalized item dicts merged from
+independent collector modules, evaluated by one policy engine, executed by
+one guarded executor) rather than replacing it, per the "use the
+architecture already present" guidance above.
+
 ## References used for this design
 
 - [Build skills](https://learn.chatgpt.com/docs/build-skills)

@@ -23,6 +23,33 @@ current manifest ID plus exact candidate IDs in an interactive session.
 - Execution records drift, ambiguity, permission failures, and action errors per
   item, then continues with independent approved items that still pass every
   safety check.
+- Execution is idempotent: a target already removed by a prior run (or by
+  Docker itself, or by the user) is recorded as a no-op `skipped` success,
+  never as a failure, and repeated runs never retry a permanently
+  inaccessible item into a loop.
+- Each analysis source (the filesystem scan, Docker, each AI coding-agent
+  scanner, Time Machine snapshots) runs independently and is isolated: one
+  source failing or being unavailable never prevents the others from
+  reporting.
+- AI coding-agent storage (Codex, Claude Code, Claude Desktop, VS Code/
+  Copilot Chat) is discovered from real installed locations, not guessed
+  paths, and chat/session history is classified separately from required
+  application state. Where a tool mixes history and state in one database
+  file with no safe way to split them, that file is reported for
+  visibility only and is never cleanup-eligible.
+- Only `scan.*` policy settings determine whether an existing inventory is
+  still usable; changing protect/review/cleanup rules never requires a new
+  audit, only a fresh `recommend`. Selecting a broad classification for a
+  manifest (`--select-tool`/`--select-category`/`--select-safety-class`/
+  `--select-all-eligible`) only ever matches candidates already marked
+  eligible under current policy -- it cannot grant new eligibility, and an
+  unknown name or a selector matching nothing fails closed.
+- Moving a candidate to external storage (`plan --move-to`) is offered only
+  for an explicit, conservative set of categories that are neither
+  regenerable nor latency-sensitive, and only when the candidate is already
+  cleanup-eligible. Execution fully copies and verifies every byte at the
+  destination against the source -- refusing outright if the directory
+  contains a symlink -- before ever touching the original.
 
 See [PLAN.md](PLAN.md) for the threat model, architecture, and acceptance criteria.
 
@@ -66,10 +93,13 @@ Decisions mean:
 
 ## Run an audit
 
-The committed policy scans `/`, skips protected system/removable areas, does not
-cross filesystem boundaries, and reports only files/directories at least 1 GiB.
-macOS may require Full Disk Access for broader coverage. Review the configured
-roots and exclusions before the first run.
+`audit` defaults to a **fast scan**: instead of walking every file on disk, it
+checks known high-value locations (caches, DerivedData, package-manager
+stores, Downloads, Trash) plus a bounded, pruned walk that finds project-level
+rebuildable artifacts (`node_modules`, `build`, `dist`, ...) without visiting
+every file inside them. Docker, each AI coding-agent scanner, and the
+filesystem scan itself all run concurrently. This is the normal workflow and
+finishes in seconds to tens of seconds even on a large developer machine.
 
 ```bash
 mac-disk-cleanup audit \
@@ -83,24 +113,194 @@ mac-disk-cleanup recommend \
 ```
 
 Read `reports/current/inventory.md` and
-`reports/current/recommendations.md`. Coverage gaps are findings, not reasons to
-elevate privileges automatically.
+`reports/current/recommendations.md`. The recommendations report groups
+findings by tool (Codex, Copilot, Claude Code, Claude Desktop, VS Code,
+Docker) and shows allocated bytes by category so the biggest opportunities
+are obvious without reading through thousands of individual candidates.
+Coverage gaps are findings, not reasons to elevate privileges automatically.
+
+For the previous exhaustive behavior (recursively inspect every entry under
+the configured `scan.roots`, honoring `min_file_bytes`/`min_directory_bytes`),
+pass `--mode deep`. Deep mode can take a very long time on a real machine;
+use it only when fast mode's coverage is not enough.
+
+```bash
+mac-disk-cleanup audit --policy config/policy.yaml --mode deep --output reports/current
+```
+
+Useful flags for `audit --mode fast`:
+
+- `--project-root DIR` (repeatable): where the bounded project-artifact walk
+  starts. Defaults to the home directory.
+- `--no-include-docker` / `--no-include-ai-agents` /
+  `--include-time-machine-snapshots`: opt individual sources out or in.
+- `--home DIR`: override the home directory used for AI-agent, hotspot, and
+  Docker-VM-disk discovery. Mainly for testing/sandboxing.
+
+## AI coding-agent storage
+
+Codex, Claude Code, Claude Desktop, and VS Code (which is also where GitHub
+Copilot Chat keeps its session history) are detected from their real,
+documented storage locations, not guessed paths. Each item is classified
+before it can be recommended:
+
+- Per-file chat/session history (Claude Code's `~/.claude/projects/*.jsonl`,
+  VS Code/Copilot Chat's per-workspace `chatSessions/*.json` and the global
+  "empty window" sessions) is reported with its real last-modified time, so
+  a retention rule like the one below implements "keep the most recent 30
+  days":
+
+  ```json
+  {
+    "id": "cleanup-ai-chat-history-older-than-30-days",
+    "decision": "cleanup",
+    "selectors": {
+      "categories": ["claude-chat-history", "vscode-chat-history", "copilot-chat-history", "codex-chat-attachments"],
+      "min_age_days": 30
+    }
+  }
+  ```
+
+- Where a tool stores chat history and required application state in the
+  same database file (Codex's `thread_history_*.sqlite`, Copilot Chat's
+  legacy `session-store.db`), that file is reported for visibility only
+  (category ending in `-app-state-db` or `-chat-history-db`) and is always
+  hard-protected: there is no supported way to delete only the old rows.
+- Credentials, config, and user-authored instructions/memory (Codex's
+  `auth.json`/`config.toml`/`AGENTS.md`/`memories/`, Claude Code's
+  `CLAUDE.md`/`settings.json`) are always hard-protected.
+- A VS Code workspace whose project folder no longer exists on disk is
+  reported as `vscode-orphaned-workspace-storage` and is low-risk to clean
+  regardless of age -- reopening that path would just recreate empty state.
+
+See `config/policy.example.yaml` for a full retention-rule example.
+
+## Docker coverage
+
+Beyond containers/images/networks/volumes and per-record BuildKit cache
+(already inventoried with exact ownership), each image is flagged
+`docker_dangling` when it has no repository tag, and Docker Desktop's own
+VM disk (`~/Library/Containers/com.docker.docker`, the file that actually
+backs `docker system df`'s totals) is reported as one informational,
+hard-protected item -- its size reflects Docker's own logical usage and
+shrinks only through Docker's own reclamation, not through direct deletion.
+
+## Move to external storage
+
+Some cleanup-eligible data is worth keeping rather than deleting, just not
+on the primary disk: archives, installers, Xcode Archives, Downloads, and
+AI coding-agent chat/edit history. These are flagged `relocatable: true` in
+recommendations (see the report's "Move to external storage" section and
+`summary.relocatable_bytes`) -- deliberately conservative and explicit, never
+the size-only `large-file`/`large-directory` catch-alls, and never anything
+regenerable or latency-sensitive (Docker, package/build caches, node_modules,
+iOS/Android simulator/emulator data are never offered here, since moving
+them off fast local storage would hurt or break the tool that needs them).
+A candidate is only ever relocatable if it is already cleanup-eligible under
+current policy -- relocating is a different *action* for the same
+governance decision, not a looser one.
+
+Plan a move instead of a delete with `--move-to`:
+
+```bash
+mac-disk-cleanup plan --policy config/policy.yaml \
+  --inventory reports/current/inventory.json \
+  --recommendations reports/current/recommendations.json \
+  --select-category archive,claude-chat-history \
+  --move-to "/Volumes/MyExternalDrive/mac-disk-cleanup-archive" \
+  --output manifests/relocate.json
+```
+
+Selecting a candidate that is not relocatable in a `--move-to` plan fails
+closed with a specific error rather than silently falling back to deletion.
+Execution copies the file/directory to the destination in full first (an
+existing symlink inside a directory refuses the whole move rather than
+silently skipping it), verifies every byte on disk at the destination
+against the source before touching anything, and only then removes the
+original from the primary disk -- so a crash or a bad copy never costs you
+the only copy. The commit step (moving the fully-verified copy from a
+staging name into its final destination name) is a same-filesystem rename
+on the destination, so it is atomic; if execution is interrupted afterward
+but before the source is removed, re-running is a safe idempotent no-op
+that finishes the job by re-verifying the existing copy and removing the
+source. The relocated copy is reported as `reversible: true` -- the data
+still exists, just moved -- and requires no `--allow-irreversible`.
+
+## History and trends
+
+Every `audit`/`recommend` run appends a small snapshot (category totals,
+per-tool totals, free disk space, coverage-gap count) to `state/history.jsonl`
+by default. Use `--no-history` to skip it.
+
+```bash
+mac-disk-cleanup history --limit 20
+```
+
+This is deliberately lightweight -- not a monitoring system -- but enough to
+see, after a few runs, that e.g. "Docker build cache is growing about 40
+GiB/week" or "Claude session storage grew 18 GiB in four days."
 
 ## Plan approved cleanup
 
-Only candidates matched by an explicit `cleanup` rule can enter a manifest:
+Only candidates matched by an explicit `cleanup` rule can enter a manifest.
+Select by exact candidate ID, or target a broad classification -- a tool
+group, a category, or a `safety_class` -- and let the tool expand it to the
+exact eligible candidate IDs at plan time:
 
 ```bash
-mac-disk-cleanup plan \
-  --policy config/policy.yaml \
+# Exact IDs
+mac-disk-cleanup plan --policy config/policy.yaml \
   --inventory reports/current/inventory.json \
   --recommendations reports/current/recommendations.json \
   --select fs-example-id \
   --output manifests/current.json
+
+# Everything eligible for one tool (codex, copilot, claude-code,
+# claude-desktop, vscode, docker)
+mac-disk-cleanup plan --policy config/policy.yaml \
+  --inventory reports/current/inventory.json \
+  --recommendations reports/current/recommendations.json \
+  --select-tool docker \
+  --output manifests/docker.json
+
+# Everything eligible in specific categories, or by safety_class
+# (safe_cleanup, rebuild_cost, confirm, destructive)
+mac-disk-cleanup plan ... --select-category docker-build-cache,claude-chat-history --output manifests/current.json
+mac-disk-cleanup plan ... --select-safety-class safe_cleanup --output manifests/current.json
+
+# Preview what a selector would match without creating a manifest
+mac-disk-cleanup plan ... --select-tool docker --dry-run
 ```
 
+Selectors only ever match candidates current policy has already marked
+`eligible: true` -- they select among what cleanup is already allowed, they
+never grant new eligibility, and an unknown tool/safety-class name or a
+selector matching nothing fails closed with a clear error instead of
+silently creating an empty or unexpected manifest. All selector kinds
+(`--select`, `--select-category`, `--select-tool`, `--select-safety-class`,
+`--select-all-eligible`) can be combined; the result is their union.
+
 Review the generated Markdown companion. A manifest defaults to a 15-minute
-expiry.
+expiry. Planning and re-planning never rescans -- it only reads the
+`inventory.json`/`recommendations.json` you already have.
+
+### Changing policy without rescanning
+
+Only `scan.*` settings (roots, excludes, size thresholds, which sources are
+included, fast-scan settings) determine what a scan can find. Editing
+protect/review/cleanup rules does not change that, so `recommend` and `plan`
+work from the existing `inventory.json` after a rules-only policy change --
+only `audit` needs to run again, and only when `scan.*` itself changed:
+
+```bash
+# Edit config/policy.yaml (add/adjust a rule) ...
+mac-disk-cleanup recommend --policy config/policy.yaml \
+  --inventory reports/current/inventory.json --output reports/current   # no rescan needed
+```
+
+If `scan.*` did change, `recommend`/`plan` fail closed with an explicit
+"run audit again" error rather than silently recommending against stale
+coverage.
 
 ## Execute interactively
 
@@ -141,6 +341,13 @@ filter; its `--force` flag only suppresses Docker's prompt after manifest
 approval. BuildKit records shared with images are protected because exact cache
 pruning cannot release their image-owned bytes. Broad builder or system pruning
 remains forbidden.
+
+`execute`'s output includes a `summary` bucketing every approved item as
+`reclaimed`, `skipped_already_clean` (idempotent no-op -- something already
+removed it), `failed` (with `failed_permission`/`failed_locked` breakouts), or
+`not_attempted` (blocked by a dependency, e.g. an unapproved BuildKit parent).
+Running the same manifest twice is safe: anything already gone is reported as
+`skipped`, not `failed`, and does not block unrelated items.
 
 Manifest-wide approval does not weaken any execution gate: expired or modified
 manifests, changed policy or targets, and protected resources still fail closed.
@@ -184,3 +391,6 @@ PYTHONPATH=src python3 -m unittest discover -s tests -t . -v
 ```
 
 No test connects to the live Docker socket or scans the live home directory.
+Fast-mode tests pass `--home`/`home=` and `--no-system-defaults` (CLI) or
+`include_system_defaults=False` (library) to fully sandbox `scan_hotspots`
+and the AI-agent scanners away from the real machine.

@@ -2,13 +2,19 @@
 
 ## Coverage
 
-- Interpret “entire disk” as every accessible, configured local data root.
+- The default fast scan checks known high-value locations plus a bounded,
+  pruned project-artifact walk -- it is not exhaustive. Interpret "entire
+  disk" as every accessible, configured local data root only when the user
+  explicitly asked for `--mode deep`.
 - Report macOS privacy, Full Disk Access, permission, and mount-boundary gaps.
 - Never attempt to bypass privacy protections or elevate privileges just to improve coverage.
 - Scan metadata only: identity, type, ownership, timestamps, and logical/allocated size.
 - Do not open or hash file contents.
 - Do not follow symlinks or traverse a different filesystem unless policy opts in.
 - Exclude network, removable, Time Machine, and recovery volumes by default.
+- AI coding-agent storage (Codex, Claude Code, Claude Desktop, VS Code/Copilot
+  Chat) is a separate, independently isolated source alongside the
+  filesystem scan and Docker -- see [ai-agent-storage.md](ai-agent-storage.md).
 
 ## Non-actionable areas
 

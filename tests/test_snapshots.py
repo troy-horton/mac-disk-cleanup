@@ -62,6 +62,7 @@ class SnapshotTests(unittest.TestCase):
             inventory = {
                 "schema_version": 1,
                 "policy_digest": policy.digest,
+                "scan_digest": policy.scan_digest,
                 "items": [source],
                 "docker": {"available": False, "items": [], "errors": []},
             }

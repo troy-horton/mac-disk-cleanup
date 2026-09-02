@@ -25,13 +25,14 @@
     "min_directory_bytes": 1073741824,
     "cross_filesystems": false,
     "include_docker": true,
-    "include_time_machine_snapshots": true
+    "include_time_machine_snapshots": true,
+    "fast_extra_roots": [
+      "~/Library/Developer/CoreSimulator/Devices",
+      "~/Library/Android/sdk/system-images"
+    ]
   },
   "docker": {
-    "protected_compose_projects": [
-      "sitelens",
-      "vinyx"
-    ],
+    "protected_compose_projects": [],
     "protected_resource_ids": []
   },
   "rules": [
@@ -54,8 +55,6 @@
       "selectors": {
         "paths": [
           "~/Library/Developer/CoreSimulator",
-          "~/Library/Developer/CoreSimulator/Devices",
-          "~/Library/Developer/CoreSimulator/Devices/**",
           "/Library/Developer/CoreSimulator",
           "/Library/Developer/CoreSimulator/Images",
           "/Library/Developer/CoreSimulator/Images/**",
@@ -72,18 +71,10 @@
           "~/Library/Android/sdk/platform-tools/**",
           "~/Library/Android/sdk/emulator",
           "~/Library/Android/sdk/emulator/**",
-          "~/Library/Android/sdk/system-images/android-34",
-          "~/Library/Android/sdk/system-images/android-34/**",
-          "~/Library/Android/sdk/system-images/android-35",
-          "~/Library/Android/sdk/system-images/android-35/**",
           "~/Library/Android/sdk/system-images/android-36.1",
           "~/Library/Android/sdk/system-images/android-36.1/**",
           "~/Library/Android/sdk/ndk/27.1.12297006",
           "~/Library/Android/sdk/ndk/27.1.12297006/**",
-          "~/.android/avd/Pixel_Tablet.ini",
-          "~/.android/avd/Pixel_Tablet.avd",
-          "~/.android/avd/goblin-smoke-arm64-v8a.ini",
-          "~/.android/avd/goblin-smoke-arm64-v8a.avd",
           "~/.android/avd/Medium_Phone.ini",
           "~/.android/avd/Medium_Phone.avd",
           "~/.android/avd/Medium_Phone.avd/**"
@@ -146,13 +137,20 @@
       "decision": "cleanup",
       "selectors": {
         "paths": [
-          "~/Library/Caches",
           "~/Library/Android/sdk/ndk/25.1.8937393",
           "~/Library/Android/sdk/ndk/26.1.10909125",
           "~/Library/Android/sdk/ndk/27.0.12077973",
           "~/.nuget/packages",
           "~/Library/Application Support/Claude/vm_bundles"
         ]
+      }
+    },
+    {
+      "id": "cleanup-library-caches-contents-resilient",
+      "decision": "cleanup",
+      "selectors": {
+        "paths": ["~/Library/Caches/**"],
+        "categories": ["cache"]
       }
     },
     {
@@ -397,10 +395,102 @@
       }
     },
     {
-      "id": "cleanup-large-private-buildkit-cache",
+      "id": "cleanup-all-safe-docker-artifacts",
       "decision": "cleanup",
       "selectors": {
-        "categories": ["docker-build-cache"]
+        "categories": [
+          "docker-build-cache",
+          "docker-container",
+          "docker-image",
+          "docker-network",
+          "docker-volume"
+        ]
+      }
+    },
+    {
+      "id": "cleanup-all-sitelens-vinyx-filesystem-data",
+      "decision": "cleanup",
+      "selectors": {
+        "paths": [
+          "~/projects/sitelens",
+          "~/projects/sitelens/**",
+          "~/projects/vinyx",
+          "~/projects/vinyx/**"
+        ]
+      }
+    },
+    {
+      "id": "cleanup-approved-audio-libraries",
+      "decision": "cleanup",
+      "selectors": {
+        "paths": [
+          "/Library/Application Support/Logic/EXS Factory Samples",
+          "/Library/Application Support/Avid/Sibelius Sounds",
+          "/Library/Application Support/Logic/Alchemy Samples",
+          "/Library/Application Support/Universal Audio/Plug-Ins/uaudio_shape_expansion.lunacomponent",
+          "/Library/Audio/Apple Loops",
+          "/Library/Application Support/Universal Audio/Plug-Ins/uaudio_shape.lunacomponent",
+          "/Library/Application Support/GarageBand/Instrument Library"
+        ]
+      }
+    },
+    {
+      "id": "cleanup-approved-unused-simulator-devices-20260901",
+      "decision": "cleanup",
+      "selectors": {
+        "paths": [
+          "~/Library/Developer/CoreSimulator/Devices/A2D0DC3E-A878-4425-A251-BE8F28C8FDA5",
+          "~/Library/Developer/CoreSimulator/Devices/42A46DEA-2DEE-4429-A469-931CBA235416",
+          "~/Library/Developer/CoreSimulator/Devices/2C7110C4-F35D-4FBF-BD6A-5CDC10A5365A",
+          "~/Library/Developer/CoreSimulator/Devices/8FB22AA5-9976-4FA0-9D2C-150EA54F969D",
+          "~/Library/Developer/CoreSimulator/Devices/103BDA6E-E8A6-45E4-AC5E-4D6394E92F7B",
+          "~/Library/Developer/CoreSimulator/Devices/C9033475-07E5-4111-B4FC-A5C831FB0CB8",
+          "~/Library/Developer/CoreSimulator/Devices/EEC6A746-8FB4-4AD2-A271-1744E4C27CCF",
+          "~/Library/Developer/CoreSimulator/Devices/257C94E1-B0C9-4B29-BD8B-D2AB4A7D5F5A"
+        ],
+        "categories": ["ios-simulator-device"]
+      }
+    },
+    {
+      "id": "cleanup-approved-unused-android-system-images-20260901",
+      "decision": "cleanup",
+      "selectors": {
+        "paths": [
+          "~/Library/Android/sdk/system-images/android-34/**",
+          "~/Library/Android/sdk/system-images/android-35/**"
+        ],
+        "categories": ["android-system-image"]
+      }
+    },
+    {
+      "id": "retain-vscode-copilot-chat-and-edit-history-30d",
+      "decision": "cleanup",
+      "selectors": {
+        "categories": [
+          "vscode-chat-history",
+          "copilot-chat-history",
+          "vscode-local-file-history"
+        ],
+        "min_age_days": 30
+      }
+    },
+    {
+      "id": "cleanup-vscode-copilot-regenerable-caches-and-orphans",
+      "decision": "cleanup",
+      "selectors": {
+        "categories": [
+          "vscode-cache",
+          "copilot-cache",
+          "vscode-orphaned-workspace-storage"
+        ]
+      }
+    },
+    {
+      "id": "cleanup-vscode-logs-older-than-3-days",
+      "decision": "cleanup",
+      "selectors": {
+        "categories": ["vscode-logs"],
+        "min_age_days": 3
       }
     },
     {

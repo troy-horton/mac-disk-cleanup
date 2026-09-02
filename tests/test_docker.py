@@ -2,8 +2,13 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from pathlib import Path
 
-from mac_disk_cleanup.docker import normalize_buildkit_inventory, normalize_docker_inventory
+from mac_disk_cleanup.docker import (
+    collect_docker_desktop_vm,
+    normalize_buildkit_inventory,
+    normalize_docker_inventory,
+)
 from mac_disk_cleanup.inventory import inventory_with_docker
 
 from .helpers import make_policy
@@ -179,6 +184,77 @@ class DockerTests(unittest.TestCase):
             )
             self.assertTrue(by_id["active-cache"]["hard_protected"])
             self.assertEqual(by_id["private-cache"]["buildkit_builder"], "desktop-linux")
+
+    def test_image_labeled_with_protected_project_is_protected_even_without_a_referencing_container(
+        self,
+    ) -> None:
+        # A project can build/tag an image that no current container
+        # references (a prior build, a service that isn't running right
+        # now). Volumes and networks already protect by their own Compose
+        # label directly; images must too, not only via a protected
+        # container's `Image` reference.
+        with tempfile.TemporaryDirectory() as temporary:
+            policy = make_policy(temporary, protected_projects=["sightline"])
+            raw = {
+                "containers": [],
+                "images": [
+                    {
+                        "Id": "orphaned-sightline-image",
+                        "RepoTags": ["sightline-api:latest"],
+                        "Size": 100,
+                        "Config": {"Labels": {"com.docker.compose.project": "sightline"}},
+                    },
+                    {
+                        "Id": "unrelated-image",
+                        "RepoTags": ["other:latest"],
+                        "Size": 50,
+                        "Config": {"Labels": {"com.docker.compose.project": "other"}},
+                    },
+                ],
+                "volumes": [],
+                "networks": [],
+            }
+            items = normalize_docker_inventory(raw, policy)["items"]
+            by_id = {item["resource_id"]: item for item in items}
+            self.assertTrue(by_id["orphaned-sightline-image"]["hard_protected"])
+            self.assertIn("protected-compose-project", by_id["orphaned-sightline-image"]["protected_by"])
+            self.assertFalse(by_id["unrelated-image"]["hard_protected"])
+
+    def test_dangling_image_is_flagged(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            policy = make_policy(temporary)
+            raw = {
+                "containers": [],
+                "images": [
+                    {"Id": "tagged", "RepoTags": ["app:latest"], "Size": 100},
+                    {"Id": "dangling-none-tag", "RepoTags": ["<none>:<none>"], "Size": 50},
+                    {"Id": "dangling-no-tags", "RepoTags": [], "Size": 25},
+                ],
+                "volumes": [],
+                "networks": [],
+            }
+            items = normalize_docker_inventory(raw, policy)["items"]
+            by_id = {item["resource_id"]: item for item in items}
+            self.assertFalse(by_id["tagged"]["docker_dangling"])
+            self.assertTrue(by_id["dangling-none-tag"]["docker_dangling"])
+            self.assertTrue(by_id["dangling-no-tags"]["docker_dangling"])
+
+    def test_docker_desktop_vm_is_reported_and_hard_protected(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            vm_dir = home / "Library" / "Containers" / "com.docker.docker"
+            vm_dir.mkdir(parents=True)
+            (vm_dir / "Data.raw").write_bytes(b"x" * 8192)
+            item = collect_docker_desktop_vm(home=str(home))
+            self.assertIsNotNone(item)
+            assert item is not None
+            self.assertEqual(item["category"], "docker-desktop-vm")
+            self.assertTrue(item["hard_protected"])
+            self.assertGreaterEqual(item["allocated_size"], 8192)
+
+    def test_docker_desktop_vm_missing_returns_none(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            self.assertIsNone(collect_docker_desktop_vm(home=temporary))
 
 
 if __name__ == "__main__":

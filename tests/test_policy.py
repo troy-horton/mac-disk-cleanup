@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from mac_disk_cleanup.errors import PolicyError
-from mac_disk_cleanup.policy import is_hard_protected_path, load_policy
+from mac_disk_cleanup.policy import Policy, is_hard_protected_path, load_policy, validate_policy_data
 
 from .helpers import policy_data, write_policy
 
@@ -70,6 +70,58 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(is_hard_protected_path("/System/Library/example"))
         self.assertTrue(is_hard_protected_path("/private/var/db/example"))
         self.assertFalse(is_hard_protected_path("/Users/example/Downloads/file.dmg"))
+
+    def test_scan_digest_is_unaffected_by_rule_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            base = policy_data(str(root))
+            without_rules = Policy(dict(base), ("a",))
+            with_rules = Policy(
+                {**base, "rules": [{"id": "x", "decision": "review", "selectors": {"categories": ["cache"]}}]},
+                ("b",),
+            )
+            self.assertEqual(without_rules.scan_digest, with_rules.scan_digest)
+            self.assertNotEqual(without_rules.digest, with_rules.digest)
+
+    def test_scan_digest_changes_when_scan_settings_change(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            base = policy_data(str(root))
+            changed = dict(base)
+            changed["scan"] = {**base["scan"], "min_file_bytes": base["scan"]["min_file_bytes"] + 1}
+            self.assertNotEqual(Policy(base, ("a",)).scan_digest, Policy(changed, ("b",)).scan_digest)
+
+    def test_scan_digest_changes_when_docker_protection_settings_change(self) -> None:
+        # Docker item protection is decided once at collection time inside
+        # docker.py (protected_compose_projects/protected_resource_ids),
+        # not re-evaluated from rules at recommend time the way filesystem
+        # items are -- so a change here must invalidate the inventory the
+        # same way a scan.* change does, or a stale audit's Docker
+        # protection would silently keep applying.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            base = policy_data(str(root))
+            changed = dict(base)
+            changed["docker"] = {**base["docker"], "protected_compose_projects": ["important-stack"]}
+            self.assertNotEqual(Policy(base, ("a",)).scan_digest, Policy(changed, ("b",)).scan_digest)
+
+    def test_new_fast_scan_selectors_validate(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            data = policy_data(str(root))
+            data["scan"]["project_roots"] = [str(root)]
+            data["scan"]["fast_extra_roots"] = [str(root)]
+            data["scan"]["fast_min_bytes"] = 1024
+            data["scan"]["fast_walk_max_depth"] = 4
+            validate_policy_data(data)  # must not raise
+
+    def test_invalid_fast_scan_selector_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            data = policy_data(str(root))
+            data["scan"]["project_roots"] = "not-a-list"
+            with self.assertRaises(PolicyError):
+                validate_policy_data(data)
 
 
 if __name__ == "__main__":

@@ -22,6 +22,13 @@
   mounts, and source directories named by policy.
 - Fail closed on missing policy, ambiguous identity, stale inventory, permission
   errors, changed targets, or unsupported filesystem/resource types.
+- Treat a target that is already gone when revalidated immediately before
+  action as an idempotent no-op success (`skipped`), never as a failure.
+  Repeated execution of the same manifest must be safe.
+- Where a tool's storage format mixes history with required application
+  state in one file/database with no documented, safe way to split them,
+  report it for visibility and leave it hard-protected rather than
+  guessing at a partial deletion.
 
 ## Engineering expectations
 

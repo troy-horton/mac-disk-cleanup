@@ -30,6 +30,16 @@ resource is unused. Confirm current dependencies and ownership before planning.
   and cache ID, count only private reclaimable bytes, and revalidate size, type,
   mutability, sharing, and reclaimability before an exact-ID filtered prune.
 - Explain rebuild/pull options for images and data-loss risk for volumes.
+- Images with no repository tag are flagged `docker_dangling`; they are
+  unreachable by name and, once no container references them, exist only
+  to be pruned -- still recommend by exact resource ID, never a blanket
+  `dangling=true` prune command.
+- Docker Desktop's own VM disk (`~/Library/Containers/com.docker.docker`,
+  the file `docker system df` totals actually come from) is reported as
+  one informational, hard-protected item. Its size reflects Docker's own
+  logical usage; explain that it shrinks through Docker's own reclamation
+  as images/volumes/build cache are removed, and never propose deleting
+  from inside it directly.
 - Re-inspect the exact resource immediately before action.
 - Refuse running, protected, missing, changed, or ambiguous resources.
 - Require the manifest ID, candidate ID, and a separate irreversible-action flag.

@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
 from datetime import datetime
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
+from .fsutil import directory_item
 from .policy import Policy
 from .util import stable_id
 
@@ -317,9 +320,31 @@ def normalize_docker_inventory(raw: dict[str, Any], policy: Policy) -> dict[str,
 
     for image in images:
         resource_id = str(image.get("Id") or image.get("ID") or "")
-        protected = resource_id in protected_image_ids or resource_id in protected_ids
         labels = _labels(image)
+        project = labels.get(COMPOSE_PROJECT)
+        # Protect an image referenced by a currently protected container
+        # (protected_image_ids), AND independently protect any image that
+        # is itself labeled with a protected Compose project -- a project
+        # can build an image that no container currently references (a
+        # prior build, a service that isn't running right now) and that
+        # image is still part of the protected stack. Volumes and networks
+        # already check their own label this way; images previously did
+        # not, which let an unreferenced-but-labeled image slip through.
+        protected = (
+            resource_id in protected_image_ids
+            or resource_id in protected_ids
+            or (project is not None and project in protected_projects)
+        )
         tags = image.get("RepoTags") or []
+        # A dangling image (docker image ls -f dangling=true) has no repo
+        # tag at all -- it is unreachable by name and, once no container
+        # references it, exists only to be pruned.
+        dangling = not tags or list(tags) == ["<none>:<none>"]
+        reasons = []
+        if resource_id in protected_image_ids:
+            reasons.append("protected-container")
+        if project is not None and project in protected_projects:
+            reasons.append("protected-compose-project")
         items.append(
             {
                 "id": stable_id("docker-image", resource_id),
@@ -335,7 +360,8 @@ def normalize_docker_inventory(raw: dict[str, Any], policy: Policy) -> dict[str,
                 "age_evidence": "creation-time-not-last-use",
                 "labels": labels,
                 "hard_protected": protected,
-                "protected_by": ["protected-container"] if resource_id in protected_image_ids else [],
+                "protected_by": reasons,
+                "docker_dangling": dangling,
                 **_compose_fields(labels),
             }
         )
@@ -434,7 +460,28 @@ def normalize_docker_inventory(raw: dict[str, Any], policy: Policy) -> dict[str,
     return {"available": True, "items": items, "errors": []}
 
 
-def collect_docker(policy: Policy, runner: Runner | None = None) -> dict[str, Any]:
+def collect_docker_desktop_vm(*, home: str | None = None) -> dict[str, Any] | None:
+    """Report the size of Docker Desktop's own VM/disk storage, if present.
+
+    On macOS, Docker Desktop runs containers inside a Linux VM backed by a
+    single disk-image file under ~/Library/Containers/com.docker.docker.
+    That file's size reflects Docker's own logical usage (images, volumes,
+    build cache) and shrinks only through Docker's own reclamation/
+    compaction, not by deleting arbitrary bytes from it directly. It is
+    reported as one informational, hard-protected item so its size is
+    visible without offering an unsafe direct-deletion path.
+    """
+    resolved_home = home or str(Path.home())
+    vm_root = os.path.join(resolved_home, "Library", "Containers", "com.docker.docker")
+    return directory_item(
+        vm_root,
+        category="docker-desktop-vm",
+        hard_protected=True,
+        protected_by=["docker-desktop-vm-disk-shrinks-only-via-docker-reclamation"],
+    )
+
+
+def collect_docker(policy: Policy, runner: Runner | None = None, *, home: str | None = None) -> dict[str, Any]:
     if runner is None and shutil.which("docker") is None:
         return {"available": False, "items": [], "errors": [{"operation": "docker", "error": "not installed"}]}
     run = runner or _default_runner
@@ -460,6 +507,9 @@ def collect_docker(policy: Policy, runner: Runner | None = None) -> dict[str, An
         raw["buildkit_builder"] = builder
         raw["build_cache"] = build_cache
     normalized = normalize_docker_inventory(raw, policy)
+    vm_item = collect_docker_desktop_vm(home=home)
+    if vm_item is not None:
+        normalized["items"] = [*normalized["items"], vm_item]
     normalized["errors"] = errors
     normalized["available"] = not any(error["operation"] == "docker ps -aq --no-trunc" for error in errors)
     return normalized

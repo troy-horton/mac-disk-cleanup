@@ -1,21 +1,28 @@
 from __future__ import annotations
 
+import errno
+import hashlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 from pathlib import Path
 from typing import Any, Callable
 
 from .android import system_image_package
-from .errors import ManifestError, SafetyError
+from .errors import AlreadyCleanError, ManifestError, SafetyError
 from .docker import collect_buildkit, collect_docker, normalize_buildkit_inventory
-from .manifest import validate_manifest, validate_manifest_digest
+from .manifest import RELOCATED_STAGING_DIRNAME, validate_manifest, validate_manifest_digest
 from .policy import Policy, is_hard_protected_path, normalized_path, path_is_within
+from .simulator import simulator_device_udid
 from .snapshots import collect_apfs_snapshots, time_machine_snapshot_date
 from .util import digest, isoformat, stable_id, utc_now
 
 Runner = Callable[[list[str]], subprocess.CompletedProcess[str]]
+
+_COPY_CHUNK_BYTES = 4 * 1024 * 1024
+_MOVE_FREE_SPACE_BUFFER_BYTES = 100 * 1024 * 1024
 
 
 def _kind(mode: int) -> str:
@@ -89,6 +96,11 @@ def _validate_filesystem_item(
         raise SafetyError("manifest target and precondition path differ")
     try:
         current = os.lstat(target)
+    except FileNotFoundError as error:
+        # Something already removed this exact target (a prior run, the
+        # user, the tool itself). Repeated cleanup must be safe, so this is
+        # a no-op success, not a failure.
+        raise AlreadyCleanError(f"target already removed: {target}") from error
     except OSError as error:
         raise SafetyError(f"cannot revalidate target {target}: {error}") from error
     current_kind = _kind(current.st_mode)
@@ -143,6 +155,175 @@ def _move_to_trash(target: str, st: os.stat_result, trash_dir: str, candidate_id
     return str(destination)
 
 
+def _hash_file(path: str) -> str:
+    digest_builder = hashlib.sha256()
+    with open(path, "rb") as handle:
+        while True:
+            chunk = handle.read(_COPY_CHUNK_BYTES)
+            if not chunk:
+                break
+            digest_builder.update(chunk)
+    return digest_builder.hexdigest()
+
+
+def _copy_file_verified(source: str, destination: str) -> None:
+    """Copy one file and verify the bytes on disk at the destination match
+    the source before the caller is allowed to delete the original.
+
+    Hashing here is deliberate, not exploratory: this is a move, so the
+    source is about to be permanently removed from the primary disk, and
+    the only way to know the copy actually landed correctly (not
+    truncated by a full destination, a disk error, or an interrupted
+    write) is to read back what was written and compare it -- the same
+    bytes get read once regardless, so this adds no extra I/O pass beyond
+    reading the destination back once.
+    """
+    if os.path.islink(source):
+        raise SafetyError(f"refusing to move a symlink: {source}")
+    os.makedirs(os.path.dirname(destination), exist_ok=True)
+    source_hash = hashlib.sha256()
+    with open(source, "rb") as src, open(destination, "wb") as dst:
+        while True:
+            chunk = src.read(_COPY_CHUNK_BYTES)
+            if not chunk:
+                break
+            source_hash.update(chunk)
+            dst.write(chunk)
+        dst.flush()
+        os.fsync(dst.fileno())
+    if _hash_file(destination) != source_hash.hexdigest():
+        try:
+            os.unlink(destination)
+        except OSError:
+            pass
+        raise SafetyError(f"copy verification failed, destination content does not match source: {source}")
+    source_stat = os.stat(source)
+    os.utime(destination, (source_stat.st_atime, source_stat.st_mtime))
+
+
+def _copy_tree_verified(source_dir: str, destination_dir: str) -> None:
+    os.makedirs(destination_dir, exist_ok=True)
+    for current_dir, dirnames, filenames in os.walk(source_dir, followlinks=False):
+        for dirname in dirnames:
+            candidate = os.path.join(current_dir, dirname)
+            if os.path.islink(candidate):
+                raise SafetyError(f"refusing to move a directory containing a symlink: {candidate}")
+        relative = os.path.relpath(current_dir, source_dir)
+        target_dir = destination_dir if relative == "." else os.path.join(destination_dir, relative)
+        os.makedirs(target_dir, exist_ok=True)
+        for filename in filenames:
+            _copy_file_verified(os.path.join(current_dir, filename), os.path.join(target_dir, filename))
+
+
+def _remove_tree(path: str) -> None:
+    for current_dir, dirnames, filenames in os.walk(path, topdown=False, followlinks=False):
+        for filename in filenames:
+            os.unlink(os.path.join(current_dir, filename))
+        for dirname in dirnames:
+            os.rmdir(os.path.join(current_dir, dirname))
+    os.rmdir(path)
+
+
+def _remove_path_best_effort(path: str) -> None:
+    try:
+        if os.path.isdir(path) and not os.path.islink(path):
+            _remove_tree(path)
+        else:
+            os.unlink(path)
+    except OSError:
+        pass
+
+
+def _verify_existing_copy(source_kind: str, target: str, destination: str) -> None:
+    """Re-verify a copy that a previous, interrupted execution attempt
+    already produced at its final destination name, instead of trusting it
+    or redoing the copy from scratch.
+    """
+    if source_kind == "directory":
+        for current_dir, _dirs, filenames in os.walk(target, followlinks=False):
+            relative = os.path.relpath(current_dir, target)
+            destination_dir = destination if relative == "." else os.path.join(destination, relative)
+            for filename in filenames:
+                source_file = os.path.join(current_dir, filename)
+                destination_file = os.path.join(destination_dir, filename)
+                if not os.path.isfile(destination_file):
+                    raise SafetyError(f"partial prior copy is missing a file, refusing to trust it: {destination_file}")
+                if _hash_file(source_file) != _hash_file(destination_file):
+                    raise SafetyError(f"prior copy does not match source, refusing to delete source: {source_file}")
+    else:
+        if _hash_file(target) != _hash_file(destination):
+            raise SafetyError(f"prior copy does not match source, refusing to delete source: {target}")
+
+
+def _execute_move_to_external(
+    manifest_item: dict[str, Any], policy: Policy, *, repo_root: str, home: str
+) -> dict[str, Any]:
+    action = manifest_item["action"]
+    if action.get("type") != "move_to_external_volume":
+        raise SafetyError("unsupported move action")
+    target, st = _validate_filesystem_item(manifest_item, policy, repo_root=repo_root, home=home)
+    destination_root = action.get("destination_root")
+    destination = action.get("destination")
+    if (
+        not isinstance(destination_root, str)
+        or not destination_root
+        or not isinstance(destination, str)
+        or not destination
+    ):
+        raise SafetyError("move action is missing destination information")
+    destination_root = normalized_path(destination_root)
+    if not os.path.isdir(destination_root) or os.path.islink(destination_root):
+        raise SafetyError(f"move destination root is unavailable: {destination_root}")
+    if is_hard_protected_path(destination_root):
+        raise SafetyError(f"refusing a protected move destination: {destination_root}")
+    destination = normalized_path(destination)
+    if not path_is_within(destination, destination_root):
+        raise SafetyError("move destination is not inside its declared destination root")
+    if path_is_within(destination, target) or path_is_within(target, destination):
+        raise SafetyError("move destination overlaps the source")
+
+    source_kind = _kind(st.st_mode)
+    required_bytes = int((manifest_item.get("preconditions") or {}).get("allocated_size", 0))
+    usage = shutil.disk_usage(destination_root)
+    if usage.free < required_bytes + _MOVE_FREE_SPACE_BUFFER_BYTES:
+        raise SafetyError(
+            f"not enough free space at move destination: need {required_bytes}, have {usage.free}"
+        )
+
+    if os.path.lexists(destination):
+        _verify_existing_copy(source_kind, target, destination)
+    else:
+        staging_root = os.path.join(destination_root, RELOCATED_STAGING_DIRNAME)
+        os.makedirs(staging_root, exist_ok=True)
+        staging_path = os.path.join(staging_root, manifest_item["candidate_id"])
+        if os.path.lexists(staging_path):
+            # Leftover from a prior attempt that did not finish; it is
+            # simpler and safer to discard it and copy fresh than to try
+            # to resume a partial copy.
+            _remove_path_best_effort(staging_path)
+        try:
+            if source_kind == "directory":
+                _copy_tree_verified(target, staging_path)
+            else:
+                _copy_file_verified(target, staging_path)
+            os.makedirs(os.path.dirname(destination), exist_ok=True)
+            os.rename(staging_path, destination)
+        except BaseException:
+            _remove_path_best_effort(staging_path)
+            raise
+
+    if source_kind == "directory":
+        _remove_tree(target)
+    else:
+        os.unlink(target)
+    return {
+        "original_path": target,
+        "destination": destination,
+        "moved": True,
+        "bytes_moved": required_bytes,
+    }
+
+
 def _default_runner(command: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(command, check=False, capture_output=True, text=True, timeout=120)
 
@@ -185,8 +366,10 @@ def _execute_docker(
         and item.get("resource_id") == resource_id
         and item.get("docker_kind") == kind
     ]
+    if not current_matches:
+        raise AlreadyCleanError(f"Docker {kind} already removed: {resource_id}")
     if len(current_matches) != 1:
-        raise SafetyError("Docker target is missing or ambiguous in current inventory")
+        raise SafetyError("Docker target is ambiguous in current inventory")
     current_item = current_matches[0]
     current_decision, _ = policy.evaluate(current_item)
     if current_item.get("hard_protected") or current_decision != "cleanup":
@@ -251,8 +434,10 @@ def _execute_buildkit_cache(
         for item in normalize_buildkit_inventory(records, builder, policy)
         if item.get("resource_id") == resource_id
     ]
+    if not current_matches:
+        raise AlreadyCleanError(f"BuildKit cache record already removed: {resource_id}")
     if len(current_matches) != 1:
-        raise SafetyError("BuildKit cache record is missing or ambiguous")
+        raise SafetyError("BuildKit cache record is ambiguous")
     current_item = current_matches[0]
     expected = {
         "buildkit_builder": current_item.get("buildkit_builder"),
@@ -340,6 +525,52 @@ def _execute_simulator_cache(
         "before_allocated_size": before_size,
         "after_allocated_size": after_size,
         "stdout": removed.stdout.strip(),
+    }
+
+
+def _execute_simulator_device_erase(
+    manifest_item: dict[str, Any],
+    policy: Policy,
+    runner: Runner,
+    *,
+    repo_root: str,
+    home: str,
+    allow_irreversible: bool,
+) -> dict[str, Any]:
+    if not allow_irreversible:
+        raise SafetyError(
+            "Simulator device erase is irreversible; pass --allow-irreversible "
+            "after reviewing the warning"
+        )
+    action = manifest_item["action"]
+    if action.get("type") != "simctl_erase_device":
+        raise SafetyError("unsupported Simulator device action")
+    device_udid = action.get("device_udid")
+    if not isinstance(device_udid, str) or not device_udid:
+        raise SafetyError("Simulator device action is missing a device UDID")
+    validated_target, st = _validate_filesystem_item(
+        manifest_item, policy, repo_root=repo_root, home=home
+    )
+    if simulator_device_udid(validated_target) != device_udid:
+        raise SafetyError("Simulator device action does not match its exact target path")
+    before_size = int((manifest_item.get("preconditions") or {}).get("allocated_size", 0))
+    erased = runner(["xcrun", "simctl", "erase", device_udid])
+    if erased.returncode != 0:
+        raise SafetyError(f"Simulator device erase failed: {erased.stderr.strip()}")
+    try:
+        _, after_size, _ = _directory_snapshot(validated_target, int(st.st_dev))
+    except SafetyError:
+        if os.path.lexists(validated_target):
+            raise
+        after_size = 0
+    if before_size > 0 and after_size >= before_size:
+        raise SafetyError("Simulator reported success but device data allocation did not decrease")
+    return {
+        "device_path": validated_target,
+        "device_udid": device_udid,
+        "before_allocated_size": before_size,
+        "after_allocated_size": after_size,
+        "stdout": erased.stdout.strip(),
     }
 
 
@@ -431,8 +662,10 @@ def _execute_apfs_snapshot(
         for item in current.get("items", [])
         if item.get("snapshot_uuid") == snapshot_uuid
     ]
+    if not matches:
+        raise AlreadyCleanError(f"APFS snapshot already removed: {snapshot_uuid}")
     if len(matches) != 1:
-        raise SafetyError("APFS snapshot is missing or ambiguous")
+        raise SafetyError("APFS snapshot is ambiguous")
     current_item = matches[0]
     expected = {
         "snapshot_volume": current_item.get("snapshot_volume"),
@@ -567,6 +800,31 @@ def _ordered_approved_ids(
     )
 
 
+_LOCKED_ERRNOS = {errno.EBUSY, errno.ETXTBSY}
+
+
+def _classify_failure(error: BaseException) -> str:
+    """Bucket a failure for reporting, without changing execution behavior.
+
+    One of: permission, locked, policy, unsupported, unknown. This is best
+    effort -- it only inspects the exception already raised by the
+    validation/action code above, never re-probes the target.
+    """
+    if isinstance(error, PermissionError):
+        return "permission"
+    errno_value = getattr(error, "errno", None)
+    if errno_value in _LOCKED_ERRNOS:
+        return "locked"
+    message = str(error).lower()
+    if "unsupported" in message:
+        return "unsupported"
+    if "policy" in message or "protected" in message or "blocks cleanup" in message:
+        return "policy"
+    if "changed since planning" in message or "drift" in message or "does not match" in message:
+        return "drift"
+    return "unknown"
+
+
 def execute_manifest(
     manifest: dict[str, Any],
     policy: Policy,
@@ -615,6 +873,8 @@ def execute_manifest(
                 target, st = _validate_filesystem_item(item, policy, repo_root=repo_root, home=home)
                 destination = _move_to_trash(target, st, trash_dir, candidate_id)
                 detail = {"original_path": target, "destination": destination}
+            elif item["action"]["type"] == "move_to_external_volume":
+                detail = _execute_move_to_external(item, policy, repo_root=repo_root, home=home)
             elif str(item["action"]["type"]).startswith("docker_remove_"):
                 detail = _execute_docker(item, policy, run, allow_irreversible=allow_irreversible)
             elif item["action"]["type"] == "docker_prune_build_cache":
@@ -623,6 +883,15 @@ def execute_manifest(
                 )
             elif item["action"]["type"] == "simctl_remove_dyld_caches":
                 detail = _execute_simulator_cache(
+                    item,
+                    policy,
+                    run,
+                    repo_root=repo_root,
+                    home=home,
+                    allow_irreversible=allow_irreversible,
+                )
+            elif item["action"]["type"] == "simctl_erase_device":
+                detail = _execute_simulator_device_erase(
                     item,
                     policy,
                     run,
@@ -658,6 +927,21 @@ def execute_manifest(
                 }
             )
             result_status[candidate_id] = "completed"
+        except AlreadyCleanError as error:
+            # The target was already gone before this run touched it. This
+            # is what makes repeated runs safe: it counts as done, not
+            # failed, and never retries or blocks dependents.
+            results.append(
+                {
+                    "candidate_id": candidate_id,
+                    "status": "skipped",
+                    "started_at": started,
+                    "finished_at": isoformat(utc_now()),
+                    "error_kind": "already_clean",
+                    "error": str(error),
+                }
+            )
+            result_status[candidate_id] = "skipped"
         except Exception as error:
             results.append(
                 {
@@ -665,6 +949,7 @@ def execute_manifest(
                     "status": "failed",
                     "started_at": started,
                     "finished_at": isoformat(utc_now()),
+                    "error_kind": _classify_failure(error),
                     "error": str(error),
                 }
             )
@@ -684,6 +969,55 @@ def execute_manifest(
     return record
 
 
+def summarize_execution(manifest: dict[str, Any], execution: dict[str, Any]) -> dict[str, Any]:
+    """Bucket an execution's results by outcome, in allocated bytes and count.
+
+    Buckets: reclaimed (completed), skipped_already_clean (idempotent
+    no-op), failed (with failed_permission/failed_locked breakouts), and
+    not_attempted (an approved item the run never got to, e.g. because a
+    BuildKit dependency was blocked).
+    """
+    items_by_id = {item["candidate_id"]: item for item in manifest.get("items", [])}
+    buckets: dict[str, dict[str, int]] = {
+        name: {"count": 0, "bytes": 0}
+        for name in (
+            "reclaimed",
+            "skipped_already_clean",
+            "failed",
+            "failed_permission",
+            "failed_locked",
+            "not_attempted",
+        )
+    }
+    attempted_ids: set[str] = set()
+    for result in execution.get("results", []):
+        candidate_id = result.get("candidate_id")
+        attempted_ids.add(candidate_id)
+        size = int(items_by_id.get(candidate_id, {}).get("allocated_size", 0))
+        status = result.get("status")
+        if status == "completed":
+            buckets["reclaimed"]["count"] += 1
+            buckets["reclaimed"]["bytes"] += size
+        elif status == "skipped":
+            buckets["skipped_already_clean"]["count"] += 1
+            buckets["skipped_already_clean"]["bytes"] += size
+        else:
+            buckets["failed"]["count"] += 1
+            buckets["failed"]["bytes"] += size
+            error_kind = result.get("error_kind")
+            if error_kind == "permission":
+                buckets["failed_permission"]["count"] += 1
+                buckets["failed_permission"]["bytes"] += size
+            elif error_kind == "locked":
+                buckets["failed_locked"]["count"] += 1
+                buckets["failed_locked"]["bytes"] += size
+    for candidate_id, item in items_by_id.items():
+        if candidate_id not in attempted_ids:
+            buckets["not_attempted"]["count"] += 1
+            buckets["not_attempted"]["bytes"] += int(item.get("allocated_size", 0))
+    return buckets
+
+
 def verify_execution(manifest: dict[str, Any], execution: dict[str, Any]) -> dict[str, Any]:
     validate_manifest_digest(manifest)
     if execution.get("manifest_id") != manifest.get("manifest_id"):
@@ -700,6 +1034,15 @@ def verify_execution(manifest: dict[str, Any], execution: dict[str, Any]) -> dic
     for result in execution.get("results", []):
         candidate_id = result.get("candidate_id")
         item = item_by_id.get(candidate_id, {})
+        if result.get("status") == "skipped":
+            outcomes.append(
+                {
+                    "candidate_id": candidate_id,
+                    "verified": True,
+                    "reason": "already clean before this run (idempotent no-op)",
+                }
+            )
+            continue
         if result.get("status") != "completed":
             outcomes.append({"candidate_id": candidate_id, "verified": False, "reason": "execution failed"})
             continue
@@ -727,6 +1070,15 @@ def verify_execution(manifest: dict[str, Any], execution: dict[str, Any]) -> dic
                 "Simulator cache allocation decreased"
                 if verified
                 else "Simulator cache allocation did not decrease"
+            )
+        elif "device_path" in detail:
+            before_size = int(detail.get("before_allocated_size", 0))
+            after_size = int(detail.get("after_allocated_size", before_size))
+            verified = before_size > after_size
+            reason = (
+                "Simulator device data allocation decreased"
+                if verified
+                else "Simulator device data allocation did not decrease"
             )
         else:
             verified = True

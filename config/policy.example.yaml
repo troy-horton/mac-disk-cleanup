@@ -7,7 +7,14 @@
     "min_file_bytes": 1073741824,
     "min_directory_bytes": 1073741824,
     "cross_filesystems": false,
-    "include_docker": true
+    "include_docker": true,
+    "include_ai_agents": true,
+
+    "_comment_fast_scan": "Settings below only affect `audit --mode fast` (the default). Deep mode (`--mode deep`) always uses roots/min_file_bytes/min_directory_bytes above.",
+    "fast_min_bytes": 10485760,
+    "project_roots": ["~"],
+    "fast_walk_max_depth": 8,
+    "fast_extra_roots": []
   },
   "docker": {
     "protected_compose_projects": ["important-stack"],
@@ -26,6 +33,47 @@
         "categories": ["cache"],
         "min_size_bytes": 1073741824,
         "min_age_days": 30
+      }
+    },
+
+    {
+      "id": "cleanup-ai-chat-history-older-than-30-days",
+      "decision": "cleanup",
+      "selectors": {
+        "categories": [
+          "codex-chat-attachments",
+          "claude-chat-history",
+          "vscode-chat-history",
+          "copilot-chat-history"
+        ],
+        "min_age_days": 30
+      }
+    },
+    {
+      "id": "cleanup-ai-tool-caches",
+      "decision": "cleanup",
+      "selectors": {
+        "categories": [
+          "codex-cache",
+          "claude-desktop-cache",
+          "vscode-cache",
+          "vscode-logs",
+          "copilot-cache"
+        ]
+      }
+    },
+    {
+      "id": "cleanup-orphaned-vscode-workspaces",
+      "decision": "cleanup",
+      "selectors": {
+        "categories": ["vscode-orphaned-workspace-storage"]
+      }
+    },
+    {
+      "id": "cleanup-safe-docker-artifacts",
+      "decision": "cleanup",
+      "selectors": {
+        "categories": ["docker-build-cache", "docker-container", "docker-image"]
       }
     }
   ]

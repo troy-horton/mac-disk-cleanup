@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 
 from .android import is_avd_snapshot_path, system_image_package
+from .simulator import simulator_device_udid
 
 
 def categorize_path(path: str, kind: str) -> str:
@@ -26,6 +27,8 @@ def categorize_path(path: str, kind: str) -> str:
         return "xcode-derived-data"
     if "/library/developer/xcode/archives/" in f"{lowered}/":
         return "xcode-archive"
+    if simulator_device_udid(normalized) is not None:
+        return "ios-simulator-device"
     if "/library/developer/coresimulator/" in f"{lowered}/":
         return "ios-simulator"
     if "/library/caches/" in f"{lowered}/" or "/.cache/" in f"{lowered}/":

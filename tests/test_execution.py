@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from mac_disk_cleanup.execution import execute_manifest, verify_execution
+from mac_disk_cleanup.execution import execute_manifest, summarize_execution, verify_execution
 from mac_disk_cleanup.docker import normalize_buildkit_inventory
 from mac_disk_cleanup.inventory import scan_filesystem
 from mac_disk_cleanup.manifest import create_manifest, validate_manifest
@@ -299,6 +299,7 @@ class ExecutionTests(unittest.TestCase):
             inventory = {
                 "schema_version": 1,
                 "policy_digest": policy.digest,
+                "scan_digest": policy.scan_digest,
                 "items": [source],
                 "docker": {"available": True, "items": [source], "errors": []},
             }
@@ -404,6 +405,7 @@ class ExecutionTests(unittest.TestCase):
             inventory = {
                 "schema_version": 1,
                 "policy_digest": policy.digest,
+                "scan_digest": policy.scan_digest,
                 "items": [source],
                 "docker": {"available": True, "items": [source], "errors": []},
             }
@@ -498,6 +500,7 @@ class ExecutionTests(unittest.TestCase):
             inventory = {
                 "schema_version": 1,
                 "policy_digest": policy.digest,
+                "scan_digest": policy.scan_digest,
                 "items": [source],
                 "docker": {"available": True, "items": [source], "errors": []},
             }
@@ -580,6 +583,7 @@ class ExecutionTests(unittest.TestCase):
             inventory = {
                 "schema_version": 1,
                 "policy_digest": policy.digest,
+                "scan_digest": policy.scan_digest,
                 "items": items,
                 "docker": {"available": True, "items": items, "errors": []},
             }
@@ -657,6 +661,7 @@ class ExecutionTests(unittest.TestCase):
             inventory = {
                 "schema_version": 1,
                 "policy_digest": policy.digest,
+                "scan_digest": policy.scan_digest,
                 "items": items,
                 "docker": {"available": True, "items": items, "errors": []},
             }
@@ -741,6 +746,7 @@ class ExecutionTests(unittest.TestCase):
             inventory = {
                 "schema_version": 1,
                 "policy_digest": policy.digest,
+                "scan_digest": policy.scan_digest,
                 "items": items,
                 "docker": {"available": True, "items": items, "errors": []},
             }
@@ -821,6 +827,7 @@ class ExecutionTests(unittest.TestCase):
             inventory = {
                 "schema_version": 1,
                 "policy_digest": policy.digest,
+                "scan_digest": policy.scan_digest,
                 "items": [source],
                 "docker": {"available": False, "items": [], "errors": []},
             }
@@ -886,6 +893,140 @@ class ExecutionTests(unittest.TestCase):
                     "--all",
                 ]],
             )
+
+    def test_simulator_device_erase_uses_exact_udid_and_verifies_shrink(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            udid = "42A46DEA-2DEE-4429-A469-931CBA235416"
+            target = f"/Users/troyhorton/Library/Developer/CoreSimulator/Devices/{udid}"
+            policy = make_policy(
+                str(base),
+                rules=[
+                    {
+                        "id": "cleanup-old-simulator",
+                        "decision": "cleanup",
+                        "selectors": {"paths": [target]},
+                    }
+                ],
+            )
+            source = {
+                "id": "old-simulator",
+                "resource_type": "filesystem",
+                "resource_id": "1:2",
+                "path": target,
+                "kind": "directory",
+                "category": "ios-simulator-device",
+                "allocated_size": 4_000_000_000,
+                "logical_size": 4_000_000_000,
+                "device": 1,
+                "inode": 2,
+                "lstat_size": 96,
+                "mtime_ns": 1,
+                "entry_count": 10,
+                "complete": True,
+                "hard_protected": False,
+            }
+            inventory = {
+                "schema_version": 1,
+                "policy_digest": policy.digest,
+                "scan_digest": policy.scan_digest,
+                "items": [source],
+                "docker": {"available": False, "items": [], "errors": []},
+            }
+            inventory["inventory_digest"] = digest(inventory)
+            recommendations = build_recommendations(inventory, policy)
+            candidate = recommendations["recommendations"][0]
+            self.assertEqual(candidate["action"]["type"], "simctl_erase_device")
+            self.assertEqual(candidate["action"]["device_udid"], udid)
+            manifest = create_manifest(
+                inventory, recommendations, policy, {source["id"]}, ttl_seconds=600
+            )
+            commands: list[list[str]] = []
+
+            def runner(command: list[str]) -> subprocess.CompletedProcess[str]:
+                commands.append(command)
+                if command == ["xcrun", "simctl", "erase", udid]:
+                    return subprocess.CompletedProcess(command, 0, "", "")
+                return subprocess.CompletedProcess(command, 1, "", "unexpected command")
+
+            with (
+                patch(
+                    "mac_disk_cleanup.execution._validate_filesystem_item",
+                    return_value=(target, SimpleNamespace(st_dev=1)),
+                ),
+                patch(
+                    "mac_disk_cleanup.execution._directory_snapshot",
+                    return_value=(1_000_000, 1_000_000, 2),
+                ),
+            ):
+                execution = execute_manifest(
+                    manifest,
+                    policy,
+                    {source["id"]},
+                    confirm_manifest_id=manifest["manifest_id"],
+                    repo_root=str(base / "repo"),
+                    home=str(base / "home"),
+                    trash_dir=str(base),
+                    allow_irreversible=True,
+                    runner=runner,
+                )
+            self.assertEqual(execution["results"][0]["status"], "completed")
+            self.assertEqual(commands, [["xcrun", "simctl", "erase", udid]])
+            verification = verify_execution(manifest, execution)
+            self.assertTrue(verification["outcomes"][0]["verified"])
+            self.assertEqual(
+                verification["outcomes"][0]["reason"], "Simulator device data allocation decreased"
+            )
+
+    def test_simulator_device_erase_requires_irreversible_confirmation(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            udid = "42A46DEA-2DEE-4429-A469-931CBA235416"
+            target = f"/Users/troyhorton/Library/Developer/CoreSimulator/Devices/{udid}"
+            policy = make_policy(
+                str(base),
+                rules=[{"id": "cleanup", "decision": "cleanup", "selectors": {"paths": [target]}}],
+            )
+            source = {
+                "id": "old-simulator",
+                "resource_type": "filesystem",
+                "resource_id": "1:2",
+                "path": target,
+                "kind": "directory",
+                "category": "ios-simulator-device",
+                "allocated_size": 100,
+                "logical_size": 100,
+                "device": 1,
+                "inode": 2,
+                "lstat_size": 96,
+                "mtime_ns": 1,
+                "entry_count": 10,
+                "complete": True,
+                "hard_protected": False,
+            }
+            inventory = {
+                "schema_version": 1,
+                "policy_digest": policy.digest,
+                "scan_digest": policy.scan_digest,
+                "items": [source],
+                "docker": {"available": False, "items": [], "errors": []},
+            }
+            inventory["inventory_digest"] = digest(inventory)
+            recommendations = build_recommendations(inventory, policy)
+            manifest = create_manifest(
+                inventory, recommendations, policy, {source["id"]}, ttl_seconds=600
+            )
+            execution = execute_manifest(
+                manifest,
+                policy,
+                {source["id"]},
+                confirm_manifest_id=manifest["manifest_id"],
+                repo_root=str(base / "repo"),
+                home=str(base / "home"),
+                trash_dir=str(base),
+            )
+            self.assertEqual(execution["results"][0]["status"], "failed")
+            self.assertIn("irreversible", execution["results"][0]["error"])
 
     def test_android_system_image_uses_exact_sdkmanager_package(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -986,6 +1127,117 @@ class ExecutionTests(unittest.TestCase):
             self.assertEqual(execution["results"][0]["status"], "failed")
             self.assertIn("irreversible", execution["results"][0]["error"])
             self.assertTrue(package.exists())
+
+    def test_already_missing_filesystem_target_is_idempotent_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            source_root = base / "source"
+            source_root.mkdir()
+            trash = base / "trash"
+            trash.mkdir()
+            repo = base / "repo"
+            repo.mkdir()
+            target = source_root / "cache.bin"
+            target.write_bytes(b"x" * 4096)
+            policy = make_policy(
+                str(source_root),
+                rules=[
+                    {
+                        "id": "cleanup-exact",
+                        "decision": "cleanup",
+                        "selectors": {"paths": [str(target)]},
+                    }
+                ],
+            )
+            manifest, candidate_id = _build_file_manifest(target, policy, str(target))
+            # Something else (a prior run, the user) already removed it.
+            target.unlink()
+            execution = execute_manifest(
+                manifest,
+                policy,
+                {candidate_id},
+                confirm_manifest_id=manifest["manifest_id"],
+                repo_root=str(repo),
+                home=str(base / "home"),
+                trash_dir=str(trash),
+            )
+            self.assertEqual(execution["results"][0]["status"], "skipped")
+            self.assertEqual(execution["results"][0]["error_kind"], "already_clean")
+            verification = verify_execution(manifest, execution)
+            self.assertTrue(verification["outcomes"][0]["verified"])
+            summary = summarize_execution(manifest, execution)
+            self.assertEqual(summary["skipped_already_clean"]["count"], 1)
+            self.assertEqual(summary["skipped_already_clean"]["bytes"], 4096)
+            self.assertEqual(summary["reclaimed"]["count"], 0)
+            self.assertEqual(summary["failed"]["count"], 0)
+
+    def test_already_removed_docker_resource_is_idempotent_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            policy = make_policy(
+                str(base),
+                rules=[
+                    {
+                        "id": "cleanup-container",
+                        "decision": "cleanup",
+                        "selectors": {"kinds": ["docker-container"]},
+                    }
+                ],
+            )
+            source = {
+                "id": "docker-candidate",
+                "resource_type": "docker",
+                "resource_id": "container-1",
+                "docker_kind": "container",
+                "kind": "docker-container",
+                "category": "docker-container",
+                "allocated_size": 100,
+                "logical_size": 100,
+                "running": False,
+                "hard_protected": False,
+            }
+            inventory = {
+                "schema_version": 1,
+                "policy_digest": policy.digest,
+                "scan_digest": policy.scan_digest,
+                "items": [source],
+                "docker": {"available": True, "items": [source], "errors": []},
+            }
+            inventory["inventory_digest"] = digest(inventory)
+            recommendations = build_recommendations(inventory, policy)
+            manifest = create_manifest(
+                inventory, recommendations, policy, {"docker-candidate"}, ttl_seconds=600
+            )
+
+            commands: list[list[str]] = []
+
+            def runner(command: list[str]) -> subprocess.CompletedProcess[str]:
+                commands.append(command)
+                # Every "docker ... ls" listing is empty: the container (and
+                # everything else) is already gone by execution time.
+                if command[:2] in (
+                    ["docker", "ps"],
+                    ["docker", "image"],
+                    ["docker", "volume"],
+                    ["docker", "network"],
+                ):
+                    return subprocess.CompletedProcess(command, 0, "", "")
+                return subprocess.CompletedProcess(command, 1, "", "unexpected command")
+
+            execution = execute_manifest(
+                manifest,
+                policy,
+                {"docker-candidate"},
+                confirm_manifest_id=manifest["manifest_id"],
+                repo_root=str(base / "repo"),
+                home=str(base / "home"),
+                trash_dir=str(base),
+                allow_irreversible=True,
+                runner=runner,
+            )
+            self.assertEqual(execution["results"][0]["status"], "skipped")
+            self.assertEqual(execution["results"][0]["error_kind"], "already_clean")
+            self.assertFalse(any(command[:3] == ["docker", "container", "rm"] for command in commands))
 
 
 if __name__ == "__main__":

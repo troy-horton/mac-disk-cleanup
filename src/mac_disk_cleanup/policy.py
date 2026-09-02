@@ -118,9 +118,12 @@ def validate_policy_data(data: dict[str, Any]) -> None:
         raise PolicyError("scan must be a mapping")
     _string_list(scan.get("roots", []), "scan.roots")
     _string_list(scan.get("exclude_paths", []), "scan.exclude_paths")
-    for field in ("min_file_bytes", "min_directory_bytes"):
+    for field in ("min_file_bytes", "min_directory_bytes", "fast_min_bytes", "fast_walk_max_depth"):
         if field in scan and (not isinstance(scan[field], int) or scan[field] < 0):
             raise PolicyError(f"scan.{field} must be a non-negative integer")
+    for field in ("project_roots", "fast_extra_roots"):
+        if field in scan:
+            _string_list(scan.get(field, []), f"scan.{field}")
     rules = data.get("rules", [])
     if not isinstance(rules, list):
         raise PolicyError("rules must be a list")
@@ -172,6 +175,29 @@ class Policy:
     @property
     def digest(self) -> str:
         return digest(self.data)
+
+    @property
+    def scan_digest(self) -> str:
+        """Digest of only the settings that affect what an audit collects
+        and what gets baked into the inventory as already-decided
+        (`hard_protected`), as opposed to settings only `rules` evaluation
+        at recommend time depends on.
+
+        Used to decide whether an existing inventory is still usable
+        without a new `audit`. Changing a protect/cleanup/review *rule*
+        does not change this, since rules are evaluated fresh against the
+        inventory on every `recommend` call. `scan.*` (roots, excludes,
+        size thresholds, which sources are included, fast-scan settings)
+        does, since it changes what gets visited at all. `docker.*` also
+        does, even though every Docker resource is always collected
+        regardless of policy: `protected_compose_projects`/
+        `protected_resource_ids` decide each Docker item's `hard_protected`
+        flag once, at collection time inside docker.py, not by re-running
+        rule evaluation later the way filesystem items' decisions are --
+        so a Docker protection change needs a fresh `audit` the same way a
+        `scan.*` change does.
+        """
+        return digest({"scan": self.scan, "docker": self.data.get("docker", {})})
 
     @property
     def scan(self) -> dict[str, Any]:
