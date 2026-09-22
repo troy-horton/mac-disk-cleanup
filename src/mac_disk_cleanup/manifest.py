@@ -186,6 +186,10 @@ def _preconditions(source: dict[str, Any]) -> dict[str, Any]:
                 "buildkit_children": list(source.get("buildkit_children") or []),
             }
         )
+    if source.get("docker_kind") in {"image", "volume"}:
+        preconditions["docker_container_reference_ids"] = list(
+            source.get("docker_container_reference_ids") or []
+        )
     return preconditions
 
 

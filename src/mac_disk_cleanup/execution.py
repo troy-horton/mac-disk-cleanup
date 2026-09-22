@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable
 
-from .android import system_image_package
+from .android import avd_name, system_image_package
 from .errors import AlreadyCleanError, ManifestError, SafetyError
 from .docker import collect_buildkit, collect_docker, normalize_buildkit_inventory
 from .manifest import RELOCATED_STAGING_DIRNAME, validate_manifest, validate_manifest_digest
@@ -374,6 +374,21 @@ def _execute_docker(
     current_decision, _ = policy.evaluate(current_item)
     if current_item.get("hard_protected") or current_decision != "cleanup":
         raise SafetyError("current Docker ownership or policy blocks cleanup")
+    if kind in {"image", "volume"}:
+        planned_references = list(
+            preconditions.get("docker_container_reference_ids") or []
+        )
+        if planned_references:
+            raise SafetyError(
+                f"manifest {kind} was referenced by a container at planning time"
+            )
+        current_references = list(
+            current_item.get("docker_container_reference_ids") or []
+        )
+        if current_references:
+            raise SafetyError(
+                f"Docker {kind} is referenced by a running or stopped container"
+            )
     inspect_command = ["docker", kind, "inspect"]
     if kind == "container":
         inspect_command.append("--size")
@@ -616,6 +631,65 @@ def _execute_android_sdk_package(
         "package_id": package_id,
         "sdk_root": sdk_root,
         "original_path": validated_target,
+        "removed": True,
+        "stdout": removed.stdout.strip(),
+    }
+
+
+def _execute_android_avd(
+    manifest_item: dict[str, Any],
+    policy: Policy,
+    runner: Runner,
+    *,
+    repo_root: str,
+    home: str,
+    allow_irreversible: bool,
+) -> dict[str, Any]:
+    if not allow_irreversible:
+        raise SafetyError(
+            "Android AVD deletion is irreversible; pass --allow-irreversible "
+            "after reviewing the warning"
+        )
+    action = manifest_item["action"]
+    target = action.get("target")
+    name = action.get("avd_name")
+    if (
+        action.get("type") != "android_delete_avd"
+        or not isinstance(target, str)
+        or not isinstance(name, str)
+        or not name
+    ):
+        raise SafetyError("unsupported Android AVD action")
+    if avd_name(target) != name:
+        raise SafetyError("Android AVD action does not match the exact target name")
+
+    validated_target, _ = _validate_filesystem_item(
+        manifest_item, policy, repo_root=repo_root, home=home
+    )
+    if avd_name(validated_target) != name:
+        raise SafetyError("Android AVD target identity changed")
+    avdmanager = os.path.join(
+        home,
+        "Library",
+        "Android",
+        "sdk",
+        "cmdline-tools",
+        "latest",
+        "bin",
+        "avdmanager",
+    )
+    if not os.path.isfile(avdmanager) or not os.access(avdmanager, os.X_OK):
+        raise SafetyError(f"Android avdmanager is unavailable or not executable: {avdmanager}")
+    removed = runner([avdmanager, "delete", "avd", "-n", name])
+    if removed.returncode != 0:
+        raise SafetyError(f"Android AVD deletion failed: {removed.stderr.strip()}")
+    ini_path = os.path.join(os.path.dirname(validated_target), f"{name}.ini")
+    if os.path.lexists(validated_target) or os.path.lexists(ini_path):
+        raise SafetyError("Android avdmanager reported success but the exact AVD remains")
+    return {
+        "avd_name": name,
+        "original_path": validated_target,
+        "ini_path": ini_path,
         "removed": True,
         "stdout": removed.stdout.strip(),
     }
@@ -908,6 +982,15 @@ def execute_manifest(
                     home=home,
                     allow_irreversible=allow_irreversible,
                 )
+            elif item["action"]["type"] == "android_delete_avd":
+                detail = _execute_android_avd(
+                    item,
+                    policy,
+                    run,
+                    repo_root=repo_root,
+                    home=home,
+                    allow_irreversible=allow_irreversible,
+                )
             elif item["action"]["type"] == "delete_apfs_snapshot":
                 detail = _execute_apfs_snapshot(
                     item,
@@ -1050,6 +1133,11 @@ def verify_execution(manifest: dict[str, Any], execution: dict[str, Any]) -> dic
         if detail.get("snapshot_deleted") is True:
             verified = True
             reason = "exact APFS snapshot deletion was revalidated"
+        elif detail.get("removed") is True and "avd_name" in detail:
+            verified = not os.path.lexists(detail["original_path"]) and not os.path.lexists(
+                detail.get("ini_path", "")
+            )
+            reason = "Android AVD is absent" if verified else "Android AVD still exists"
         elif detail.get("removed") is True and "original_path" in detail:
             verified = not os.path.lexists(detail["original_path"])
             reason = (

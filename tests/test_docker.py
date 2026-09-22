@@ -140,6 +140,127 @@ class DockerTests(unittest.TestCase):
             items = normalize_docker_inventory(raw, policy)["items"]
             self.assertTrue(all(item["hard_protected"] for item in items))
 
+    def test_stopped_container_reference_protects_image(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            policy = make_policy(temporary)
+            raw = {
+                "containers": [
+                    {
+                        "Id": "stopped-1",
+                        "Name": "/stopped",
+                        "Image": "image-stopped",
+                        "Config": {"Labels": {}},
+                        "State": {"Running": False},
+                        "Mounts": [],
+                        "NetworkSettings": {"Networks": {}},
+                    }
+                ],
+                "images": [
+                    {"Id": "image-stopped", "RepoTags": ["kept:latest"], "Size": 50},
+                    {"Id": "image-orphan", "RepoTags": ["orphan:latest"], "Size": 40},
+                ],
+                "volumes": [],
+                "networks": [],
+            }
+            items = normalize_docker_inventory(raw, policy)["items"]
+            by_resource = {item["resource_id"]: item for item in items}
+            stopped = by_resource["image-stopped"]
+            self.assertTrue(stopped["hard_protected"])
+            self.assertIn("container-reference", stopped["protected_by"])
+            self.assertIn("stopped-container-reference", stopped["protected_by"])
+            self.assertEqual(stopped["docker_container_reference_ids"], ["stopped-1"])
+            self.assertFalse(by_resource["image-orphan"]["hard_protected"])
+            self.assertEqual(by_resource["image-orphan"]["docker_container_reference_ids"], [])
+
+    def test_unlabeled_volume_opt_in_allows_only_unreferenced_volumes(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            policy = make_policy(
+                temporary,
+                cleanup_unreferenced_unlabeled_volumes=True,
+            )
+            raw = {
+                "containers": [
+                    {
+                        "Id": "running-1",
+                        "Name": "/running",
+                        "Config": {"Labels": {}},
+                        "State": {"Running": True},
+                        "Mounts": [
+                            {"Type": "volume", "Name": "running-volume"},
+                        ],
+                        "NetworkSettings": {"Networks": {}},
+                    },
+                    {
+                        "Id": "stopped-1",
+                        "Name": "/stopped",
+                        "Config": {"Labels": {}},
+                        "State": {"Running": False},
+                        "Mounts": [
+                            {"Type": "volume", "Name": "stopped-volume"},
+                            {"Type": "volume", "Name": "labeled-stopped-volume"},
+                        ],
+                        "NetworkSettings": {"Networks": {}},
+                    },
+                ],
+                "images": [],
+                "volumes": [
+                    {"Name": "running-volume", "Labels": {}},
+                    {"Name": "stopped-volume", "Labels": {}},
+                    {"Name": "orphan-volume", "Labels": {}},
+                    {
+                        "Name": "labeled-stopped-volume",
+                        "Labels": {"com.docker.compose.project": "other"},
+                    },
+                ],
+                "networks": [],
+            }
+
+            items = normalize_docker_inventory(raw, policy)["items"]
+            by_resource = {item["resource_id"]: item for item in items}
+
+            self.assertFalse(by_resource["orphan-volume"]["hard_protected"])
+            self.assertEqual(
+                by_resource["orphan-volume"]["docker_container_reference_ids"], []
+            )
+            for resource_id in (
+                "running-volume",
+                "stopped-volume",
+                "labeled-stopped-volume",
+            ):
+                self.assertTrue(by_resource[resource_id]["hard_protected"], resource_id)
+                self.assertIn(
+                    "container-reference", by_resource[resource_id]["protected_by"]
+                )
+            self.assertIn(
+                "running-container-reference",
+                by_resource["running-volume"]["protected_by"],
+            )
+            self.assertIn(
+                "stopped-container-reference",
+                by_resource["stopped-volume"]["protected_by"],
+            )
+            self.assertEqual(
+                by_resource["stopped-volume"]["docker_container_reference_ids"],
+                ["stopped-1"],
+            )
+
+    def test_unlabeled_volume_remains_protected_without_opt_in(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            policy = make_policy(temporary)
+            raw = {
+                "containers": [],
+                "images": [],
+                "volumes": [{"Name": "orphan-volume", "Labels": {}}],
+                "networks": [],
+            }
+            item = next(
+                candidate
+                for candidate in normalize_docker_inventory(raw, policy)["items"]
+                if candidate.get("resource_id") == "orphan-volume"
+            )
+            self.assertTrue(item["hard_protected"])
+            self.assertIn("unlabeled-volume-default", item["protected_by"])
+
     def test_buildkit_inventory_counts_only_private_reclaimable_bytes(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             policy = make_policy(temporary)

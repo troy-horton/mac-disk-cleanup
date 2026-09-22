@@ -255,10 +255,11 @@ def normalize_docker_inventory(raw: dict[str, Any], policy: Policy) -> dict[str,
     protected_projects = policy.protected_compose_projects
     protected_ids = set(policy.protected_resource_ids)
     protected_image_ids: set[str] = set()
-    protected_volume_names: set[str] = set()
     protected_network_ids: set[str] = set()
     protected_network_names: set[str] = set()
     protected_bind_paths: set[str] = set()
+    image_references: dict[str, list[dict[str, Any]]] = {}
+    volume_references: dict[str, list[dict[str, Any]]] = {}
 
     container_metadata: list[tuple[dict[str, Any], dict[str, str], bool]] = []
     for container in containers:
@@ -267,8 +268,31 @@ def normalize_docker_inventory(raw: dict[str, Any], policy: Policy) -> dict[str,
         running = bool(state.get("Running"))
         project = labels.get(COMPOSE_PROJECT)
         container_id = str(container.get("Id") or container.get("ID") or "")
+        container_name = str(container.get("Name") or "").lstrip("/")
         protected = running or project in protected_projects or container_id in protected_ids
         container_metadata.append((container, labels, protected))
+        image_id = str(container.get("Image") or "")
+        if image_id:
+            image_references.setdefault(image_id, []).append(
+                {
+                    "container_id": container_id,
+                    "container_name": container_name,
+                    "running": running,
+                    "docker_project": project,
+                }
+            )
+        for mount in container.get("Mounts") or []:
+            if not isinstance(mount, dict):
+                continue
+            if mount.get("Type") == "volume" and mount.get("Name"):
+                volume_references.setdefault(str(mount["Name"]), []).append(
+                    {
+                        "container_id": container_id,
+                        "container_name": container_name,
+                        "running": running,
+                        "docker_project": project,
+                    }
+                )
         if protected:
             working_dir = labels.get(COMPOSE_WORKING_DIR)
             if working_dir:
@@ -284,8 +308,6 @@ def normalize_docker_inventory(raw: dict[str, Any], policy: Policy) -> dict[str,
             for mount in container.get("Mounts") or []:
                 if not isinstance(mount, dict):
                     continue
-                if mount.get("Type") == "volume" and mount.get("Name"):
-                    protected_volume_names.add(str(mount["Name"]))
                 if mount.get("Type") == "bind" and mount.get("Source"):
                     protected_bind_paths.add(str(mount["Source"]))
             settings = container.get("NetworkSettings") or {}
@@ -322,16 +344,20 @@ def normalize_docker_inventory(raw: dict[str, Any], policy: Policy) -> dict[str,
         resource_id = str(image.get("Id") or image.get("ID") or "")
         labels = _labels(image)
         project = labels.get(COMPOSE_PROJECT)
-        # Protect an image referenced by a currently protected container
-        # (protected_image_ids), AND independently protect any image that
-        # is itself labeled with a protected Compose project -- a project
-        # can build an image that no container currently references (a
-        # prior build, a service that isn't running right now) and that
-        # image is still part of the protected stack. Volumes and networks
-        # already check their own label this way; images previously did
-        # not, which let an unreferenced-but-labeled image slip through.
+        references = sorted(
+            image_references.get(resource_id, []),
+            key=lambda reference: (
+                str(reference.get("container_id") or ""),
+                str(reference.get("container_name") or ""),
+            ),
+        )
+        # Protect images referenced by any running or stopped container.
+        # Independently protect images labeled with a protected Compose
+        # project: a project can build an image that no container currently
+        # references and that image is still part of the protected stack.
         protected = (
-            resource_id in protected_image_ids
+            bool(references)
+            or resource_id in protected_image_ids
             or resource_id in protected_ids
             or (project is not None and project in protected_projects)
         )
@@ -341,6 +367,12 @@ def normalize_docker_inventory(raw: dict[str, Any], policy: Policy) -> dict[str,
         # references it, exists only to be pruned.
         dangling = not tags or list(tags) == ["<none>:<none>"]
         reasons = []
+        if references:
+            reasons.append("container-reference")
+        if any(reference.get("running") for reference in references):
+            reasons.append("running-container-reference")
+        if any(not reference.get("running") for reference in references):
+            reasons.append("stopped-container-reference")
         if resource_id in protected_image_ids:
             reasons.append("protected-container")
         if project is not None and project in protected_projects:
@@ -362,6 +394,10 @@ def normalize_docker_inventory(raw: dict[str, Any], policy: Policy) -> dict[str,
                 "hard_protected": protected,
                 "protected_by": reasons,
                 "docker_dangling": dangling,
+                "docker_container_references": references,
+                "docker_container_reference_ids": [
+                    str(reference.get("container_id") or "") for reference in references
+                ],
                 **_compose_fields(labels),
             }
         )
@@ -371,16 +407,35 @@ def normalize_docker_inventory(raw: dict[str, Any], policy: Policy) -> dict[str,
         labels = _labels(volume)
         project = labels.get(COMPOSE_PROJECT)
         usage = volume.get("UsageData") if isinstance(volume.get("UsageData"), dict) else {}
+        references = sorted(
+            volume_references.get(resource_id, []),
+            key=lambda reference: (
+                str(reference.get("container_id") or ""),
+                str(reference.get("container_name") or ""),
+            ),
+        )
+        referenced = bool(references)
+        protect_unlabeled = (
+            not project and not policy.cleanup_unreferenced_unlabeled_volumes
+        )
         protected = (
-            resource_id in protected_volume_names
+            referenced
             or resource_id in protected_ids
             or project in protected_projects
-            or not project
+            or protect_unlabeled
         )
         reasons = []
-        if resource_id in protected_volume_names:
-            reasons.append("protected-container")
-        if not project:
+        if referenced:
+            reasons.append("container-reference")
+        if any(reference.get("running") for reference in references):
+            reasons.append("running-container-reference")
+        if any(not reference.get("running") for reference in references):
+            reasons.append("stopped-container-reference")
+        if resource_id in protected_ids:
+            reasons.append("protected-resource-id")
+        if project in protected_projects:
+            reasons.append("protected-compose-project")
+        if protect_unlabeled:
             reasons.append("unlabeled-volume-default")
         items.append(
             {
@@ -399,6 +454,10 @@ def normalize_docker_inventory(raw: dict[str, Any], policy: Policy) -> dict[str,
                 "labels": labels,
                 "hard_protected": protected,
                 "protected_by": reasons,
+                "docker_container_references": references,
+                "docker_container_reference_ids": [
+                    str(reference.get("container_id") or "") for reference in references
+                ],
                 **_compose_fields(labels),
             }
         )

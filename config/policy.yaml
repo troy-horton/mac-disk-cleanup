@@ -33,7 +33,8 @@
   },
   "docker": {
     "protected_compose_projects": [],
-    "protected_resource_ids": []
+    "protected_resource_ids": [],
+    "cleanup_unreferenced_unlabeled_volumes": true
   },
   "rules": [
     {
@@ -420,6 +421,29 @@
       }
     },
     {
+      "id": "cleanup-sightline-rebuildable-project-artifacts",
+      "decision": "cleanup",
+      "selectors": {
+        "paths": [
+          "~/projects/sightline/**",
+          "~/projects/sightline-plan-b/**"
+        ],
+        "categories": [
+          "package-cache",
+          "build-output"
+        ]
+      }
+    },
+    {
+      "id": "cleanup-sightline-android-cmake-cache",
+      "decision": "cleanup",
+      "selectors": {
+        "paths": [
+          "~/projects/sightline/survey/android/app/.cxx"
+        ]
+      }
+    },
+    {
       "id": "cleanup-approved-audio-libraries",
       "decision": "cleanup",
       "selectors": {
@@ -463,6 +487,17 @@
       }
     },
     {
+      "id": "cleanup-approved-unused-android-avds-20260921",
+      "decision": "cleanup",
+      "selectors": {
+        "paths": [
+          "~/.android/avd/GF_UI_Tablet_A34.avd",
+          "~/.android/avd/GF_UI_Phone_A34.avd"
+        ],
+        "categories": ["android-avd"]
+      }
+    },
+    {
       "id": "retain-vscode-copilot-chat-and-edit-history-30d",
       "decision": "cleanup",
       "selectors": {
@@ -486,11 +521,11 @@
       }
     },
     {
-      "id": "cleanup-vscode-logs-older-than-3-days",
+      "id": "cleanup-vscode-logs-older-than-30-days",
       "decision": "cleanup",
       "selectors": {
         "categories": ["vscode-logs"],
-        "min_age_days": 3
+        "min_age_days": 30
       }
     },
     {

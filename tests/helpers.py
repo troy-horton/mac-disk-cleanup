@@ -12,6 +12,7 @@ def policy_data(
     *,
     rules: list[dict[str, Any]] | None = None,
     protected_projects: list[str] | None = None,
+    cleanup_unreferenced_unlabeled_volumes: bool = False,
 ) -> dict[str, Any]:
     return {
         "version": 1,
@@ -27,6 +28,9 @@ def policy_data(
         "docker": {
             "protected_compose_projects": protected_projects or [],
             "protected_resource_ids": [],
+            "cleanup_unreferenced_unlabeled_volumes": (
+                cleanup_unreferenced_unlabeled_volumes
+            ),
         },
         "rules": rules or [],
     }
@@ -37,8 +41,16 @@ def make_policy(
     *,
     rules: list[dict[str, Any]] | None = None,
     protected_projects: list[str] | None = None,
+    cleanup_unreferenced_unlabeled_volumes: bool = False,
 ) -> Policy:
-    data = policy_data(root, rules=rules, protected_projects=protected_projects)
+    data = policy_data(
+        root,
+        rules=rules,
+        protected_projects=protected_projects,
+        cleanup_unreferenced_unlabeled_volumes=(
+            cleanup_unreferenced_unlabeled_volumes
+        ),
+    )
     validate_policy_data(data)
     return Policy(data, ("synthetic-policy",))
 

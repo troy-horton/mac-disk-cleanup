@@ -18,7 +18,8 @@
   },
   "docker": {
     "protected_compose_projects": ["important-stack"],
-    "protected_resource_ids": ["exact-volume-or-image-id"]
+    "protected_resource_ids": ["exact-volume-or-image-id"],
+    "cleanup_unreferenced_unlabeled_volumes": false
   },
   "rules": [
     {
@@ -57,9 +58,16 @@
           "codex-cache",
           "claude-desktop-cache",
           "vscode-cache",
-          "vscode-logs",
           "copilot-cache"
         ]
+      }
+    },
+    {
+      "id": "cleanup-vscode-logs-older-than-30-days",
+      "decision": "cleanup",
+      "selectors": {
+        "categories": ["vscode-logs"],
+        "min_age_days": 30
       }
     },
     {

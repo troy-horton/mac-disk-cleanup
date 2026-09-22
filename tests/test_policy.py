@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -11,6 +12,68 @@ from .helpers import policy_data, write_policy
 
 
 class PolicyTests(unittest.TestCase):
+    def test_vscode_logs_and_chats_have_a_hard_30_day_retention_floor(self) -> None:
+        now = time.time()
+        policy = Policy(
+            {
+                "version": 1,
+                "defaults": {"decision": "review"},
+                "scan": {},
+                "docker": {},
+                "rules": [
+                    {
+                        "id": "unsafe-unconditional-cleanup",
+                        "decision": "cleanup",
+                        "selectors": {
+                            "categories": [
+                                "vscode-logs",
+                                "vscode-chat-history",
+                                "copilot-chat-history",
+                            ]
+                        },
+                    }
+                ],
+            },
+            ("synthetic-policy",),
+        )
+
+        for category in (
+            "vscode-logs",
+            "vscode-chat-history",
+            "copilot-chat-history",
+        ):
+            with self.subTest(category=category, age_days=29):
+                decision, rules = policy.evaluate(
+                    {
+                        "category": category,
+                        "mtime": now - 29 * 86400,
+                        "allocated_size": 1,
+                    },
+                    now_timestamp=now,
+                )
+                self.assertEqual(decision, "protect")
+                self.assertEqual(rules, ["hard-minimum-age-30d"])
+
+            with self.subTest(category=category, age_days=31):
+                decision, rules = policy.evaluate(
+                    {
+                        "category": category,
+                        "mtime": now - 31 * 86400,
+                        "allocated_size": 1,
+                    },
+                    now_timestamp=now,
+                )
+                self.assertEqual(decision, "cleanup")
+                self.assertEqual(rules, ["unsafe-unconditional-cleanup"])
+
+            with self.subTest(category=category, missing_mtime=True):
+                decision, rules = policy.evaluate(
+                    {"category": category, "allocated_size": 1},
+                    now_timestamp=now,
+                )
+                self.assertEqual(decision, "protect")
+                self.assertEqual(rules, ["hard-minimum-age-30d-missing-mtime"])
+
     def test_protect_overrides_cleanup_across_merged_files(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -104,6 +167,34 @@ class PolicyTests(unittest.TestCase):
             changed = dict(base)
             changed["docker"] = {**base["docker"], "protected_compose_projects": ["important-stack"]}
             self.assertNotEqual(Policy(base, ("a",)).scan_digest, Policy(changed, ("b",)).scan_digest)
+
+    def test_unreferenced_unlabeled_volume_opt_in_is_validated_and_changes_scan_digest(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            base = policy_data(str(root))
+            enabled = dict(base)
+            enabled["docker"] = {
+                **base["docker"],
+                "cleanup_unreferenced_unlabeled_volumes": True,
+            }
+            validate_policy_data(enabled)
+            self.assertTrue(
+                Policy(enabled, ("enabled",)).cleanup_unreferenced_unlabeled_volumes
+            )
+            self.assertNotEqual(
+                Policy(base, ("base",)).scan_digest,
+                Policy(enabled, ("enabled",)).scan_digest,
+            )
+
+            invalid = dict(base)
+            invalid["docker"] = {
+                **base["docker"],
+                "cleanup_unreferenced_unlabeled_volumes": "yes",
+            }
+            with self.assertRaises(PolicyError):
+                validate_policy_data(invalid)
 
     def test_new_fast_scan_selectors_validate(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

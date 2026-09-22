@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 
-from .android import is_avd_snapshot_path, system_image_package
+from .android import avd_name, is_avd_snapshot_path, system_image_package
 from .simulator import simulator_device_udid
 
 
@@ -15,6 +15,8 @@ def categorize_path(path: str, kind: str) -> str:
         return "android-system-image"
     if is_avd_snapshot_path(normalized):
         return "android-avd-snapshot"
+    if avd_name(normalized) is not None:
+        return "android-avd"
     if "/.trash/" in f"{lowered}/" or lowered.endswith("/.trash"):
         return "trash"
     if "/downloads/" in f"{lowered}/" or lowered.endswith("/downloads"):

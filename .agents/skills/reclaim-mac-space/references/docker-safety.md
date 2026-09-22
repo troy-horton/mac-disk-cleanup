@@ -14,9 +14,14 @@ resource is unused. Confirm current dependencies and ownership before planning.
 
 - Protect running containers.
 - Protect containers belonging to a configured protected Compose project.
+- Protect images referenced by any running or stopped container; record and
+  revalidate the exact container references before any image removal.
 - Propagate protection to their images, networks, volumes, and bind-mount paths.
 - Protect resources whose exact IDs appear in policy.
-- Protect unlabeled named volumes by default.
+- Protect unlabeled named volumes by default. A policy may explicitly opt in to
+  cleanup eligibility for unlabeled volumes only when the inventory proves that
+  no running or stopped container references the exact volume; revalidate the
+  same condition immediately before execution and never force removal.
 - Protect built-in `bridge`, `host`, and `none` networks.
 - Treat shared or ambiguous resources as protected/review-only.
 - Never remove bind-mounted host content as Docker cleanup.

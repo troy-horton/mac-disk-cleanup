@@ -14,7 +14,11 @@ current manifest ID plus exact candidate IDs in an interactive session.
 - Default policy is review-only: nothing is initially cleanup-eligible.
 - Docker Compose ownership is propagated to images, networks, volumes, bind
   mounts, config files, and source directories.
-- Named volumes without reliable ownership are protected by default.
+- Images referenced by running or stopped containers are hard-protected, and
+  those exact references are revalidated immediately before image removal.
+- Named volumes without reliable ownership are protected by default. A policy
+  opt-in can make an unlabeled volume eligible only when no running or stopped
+  container references it; the reference check is repeated before execution.
 - Manifests expire and bind policy, inventory, target identity, and metadata.
 - Files move to existing same-filesystem Trash/quarantine; Trash is never emptied.
 - Docker removal is separately flagged as irreversible and never uses broad prune.
@@ -84,6 +88,12 @@ Use [config/policy.example.yaml](config/policy.example.yaml) for selector exampl
 Important Docker Compose stacks belong in `docker.protected_compose_projects`.
 Rules support path globs, categories, kinds, Docker projects/resource IDs, minimum
 allocated bytes, and minimum age.
+
+Set `docker.cleanup_unreferenced_unlabeled_volumes` to `true` only when exact
+unlabeled volumes with zero references from every running and stopped container
+should be eligible for cleanup rules. The default is `false`. Referenced,
+ambiguous, explicitly protected, and protected-project volumes remain hard
+denials, and execution never uses forced volume removal.
 
 Decisions mean:
 

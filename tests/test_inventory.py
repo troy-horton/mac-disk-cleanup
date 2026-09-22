@@ -131,7 +131,38 @@ class InventoryTests(unittest.TestCase):
             inventory = scan_filesystem(policy)
             by_path = {item.get("path"): item for item in inventory["items"]}
             self.assertEqual(by_path[str(snapshot)]["category"], "android-avd-snapshot")
-            self.assertNotEqual(by_path[str(avd)]["category"], "android-avd-snapshot")
+            self.assertEqual(by_path[str(avd)]["category"], "android-avd")
+
+    def test_android_avd_gets_exact_native_delete_action(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            avd = root / ".android" / "avd" / "Retired_Tablet.avd"
+            avd.mkdir(parents=True)
+            (avd / "userdata-qemu.img").write_bytes(b"userdata")
+            policy = make_policy(
+                str(root),
+                rules=[
+                    {
+                        "id": "cleanup-exact-avd",
+                        "decision": "cleanup",
+                        "selectors": {
+                            "paths": [str(avd)],
+                            "categories": ["android-avd"],
+                        },
+                    }
+                ],
+            )
+            recommendations = build_recommendations(scan_filesystem(policy), policy)
+            candidate = next(
+                item
+                for item in recommendations["recommendations"]
+                if item.get("path") == str(avd)
+            )
+            self.assertEqual(candidate["category"], "android-avd")
+            self.assertEqual(candidate["risk"], "high")
+            self.assertEqual(candidate["safety_class"], "destructive")
+            self.assertEqual(candidate["action"]["type"], "android_delete_avd")
+            self.assertEqual(candidate["action"]["avd_name"], "Retired_Tablet")
 
 
 if __name__ == "__main__":

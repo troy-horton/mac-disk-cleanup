@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from typing import Any, Callable
 
-from .android import system_image_package
+from .android import avd_name, system_image_package
 from .policy import Policy
 from .simulator import simulator_device_udid
 from .util import digest, isoformat, utc_now
@@ -54,6 +54,7 @@ MEDIUM_RISK_CATEGORIES = {
 # something. Used for the safety_class field below; does not change the
 # existing risk tiers so it cannot change any existing item's `risk` value.
 DESTRUCTIVE_CATEGORIES = {
+    "android-avd",
     "docker-volume",
     "time-machine-snapshot",
     "android-system-image",
@@ -124,6 +125,14 @@ def _action(item: dict[str, Any], decision: str) -> dict[str, Any] | None:
                 "package_id": package_id,
                 "reversible": False,
             }
+        name = avd_name(str(item.get("path") or ""))
+        if item.get("category") == "android-avd" and name is not None:
+            return {
+                "type": "android_delete_avd",
+                "target": item.get("path"),
+                "avd_name": name,
+                "reversible": False,
+            }
         if item.get("path") == "/Library/Developer/CoreSimulator/Caches":
             return {
                 "type": "simctl_remove_dyld_caches",
@@ -183,6 +192,11 @@ def _explanation(item: dict[str, Any], decision: str) -> tuple[str, str]:
         return (
             "This is Android emulator quick-boot state, not the AVD definition or userdata.",
             "The next emulator start will cold boot and recreate quick-boot state.",
+        )
+    if category == "android-avd":
+        return (
+            "This is one exact Android Virtual Device, removable by its registered AVD name.",
+            "The emulator definition, apps, userdata, and snapshots for this AVD are permanently lost.",
         )
     if category == "ios-simulator-device":
         return (

@@ -349,6 +349,203 @@ class ExecutionTests(unittest.TestCase):
             self.assertIn("blocks cleanup", execution["results"][0]["error"])
             self.assertFalse(any(command[:3] == ["docker", "container", "rm"] for command in commands))
 
+    def test_stopped_container_reference_vetoes_unlabeled_volume_removal(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            policy = make_policy(
+                str(base),
+                cleanup_unreferenced_unlabeled_volumes=True,
+                rules=[
+                    {
+                        "id": "cleanup-unreferenced-volume",
+                        "decision": "cleanup",
+                        "selectors": {"categories": ["docker-volume"]},
+                    }
+                ],
+            )
+            source = {
+                "id": "docker-volume-candidate",
+                "resource_type": "docker",
+                "resource_id": "orphan-volume",
+                "docker_kind": "volume",
+                "kind": "docker-volume",
+                "category": "docker-volume",
+                "allocated_size": 100,
+                "logical_size": 100,
+                "hard_protected": False,
+                "docker_container_references": [],
+                "docker_container_reference_ids": [],
+            }
+            inventory = {
+                "schema_version": 1,
+                "policy_digest": policy.digest,
+                "scan_digest": policy.scan_digest,
+                "items": [source],
+                "docker": {"available": True, "items": [source], "errors": []},
+            }
+            inventory["inventory_digest"] = digest(inventory)
+            recommendations = build_recommendations(inventory, policy)
+            manifest = create_manifest(
+                inventory,
+                recommendations,
+                policy,
+                {"docker-volume-candidate"},
+                ttl_seconds=600,
+            )
+            commands: list[list[str]] = []
+
+            def runner(command: list[str]) -> subprocess.CompletedProcess[str]:
+                commands.append(command)
+                if command == ["docker", "ps", "-aq", "--no-trunc"]:
+                    return subprocess.CompletedProcess(command, 0, "stopped-1\n", "")
+                if command == [
+                    "docker",
+                    "container",
+                    "inspect",
+                    "--size",
+                    "stopped-1",
+                ]:
+                    value = [
+                        {
+                            "Id": "stopped-1",
+                            "Name": "/stopped",
+                            "Image": "image-1",
+                            "Config": {"Labels": {}},
+                            "State": {"Running": False},
+                            "Mounts": [
+                                {"Type": "volume", "Name": "orphan-volume"},
+                            ],
+                            "NetworkSettings": {"Networks": {}},
+                        }
+                    ]
+                    return subprocess.CompletedProcess(
+                        command, 0, json.dumps(value), ""
+                    )
+                if command == ["docker", "volume", "ls", "-q"]:
+                    return subprocess.CompletedProcess(command, 0, "orphan-volume\n", "")
+                if command == ["docker", "volume", "inspect", "orphan-volume"]:
+                    value = [{"Name": "orphan-volume", "Labels": {}}]
+                    return subprocess.CompletedProcess(
+                        command, 0, json.dumps(value), ""
+                    )
+                if command in (
+                    ["docker", "image", "ls", "-aq", "--no-trunc"],
+                    ["docker", "network", "ls", "-q", "--no-trunc"],
+                ):
+                    return subprocess.CompletedProcess(command, 0, "", "")
+                return subprocess.CompletedProcess(command, 1, "", "unexpected command")
+
+            execution = execute_manifest(
+                manifest,
+                policy,
+                {"docker-volume-candidate"},
+                confirm_manifest_id=manifest["manifest_id"],
+                repo_root=str(base / "repo"),
+                home=str(base / "home"),
+                trash_dir=str(base),
+                allow_irreversible=True,
+                runner=runner,
+            )
+            self.assertEqual(execution["results"][0]["status"], "failed")
+            self.assertIn("blocks cleanup", execution["results"][0]["error"])
+            self.assertFalse(
+                any(command[:3] == ["docker", "volume", "rm"] for command in commands)
+            )
+
+    def test_stopped_container_reference_vetoes_image_removal(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            policy = make_policy(
+                str(base),
+                rules=[
+                    {
+                        "id": "cleanup-unreferenced-image",
+                        "decision": "cleanup",
+                        "selectors": {"categories": ["docker-image"]},
+                    }
+                ],
+            )
+            source = {
+                "id": "docker-image-candidate",
+                "resource_type": "docker",
+                "resource_id": "image-stopped",
+                "docker_kind": "image",
+                "kind": "docker-image",
+                "category": "docker-image",
+                "allocated_size": 100,
+                "logical_size": 100,
+                "hard_protected": False,
+                "docker_container_references": [],
+                "docker_container_reference_ids": [],
+            }
+            inventory = {
+                "schema_version": 1,
+                "policy_digest": policy.digest,
+                "scan_digest": policy.scan_digest,
+                "items": [source],
+                "docker": {"available": True, "items": [source], "errors": []},
+            }
+            inventory["inventory_digest"] = digest(inventory)
+            recommendations = build_recommendations(inventory, policy)
+            manifest = create_manifest(
+                inventory,
+                recommendations,
+                policy,
+                {"docker-image-candidate"},
+                ttl_seconds=600,
+            )
+            commands: list[list[str]] = []
+
+            def runner(command: list[str]) -> subprocess.CompletedProcess[str]:
+                commands.append(command)
+                if command == ["docker", "ps", "-aq", "--no-trunc"]:
+                    return subprocess.CompletedProcess(command, 0, "stopped-1\n", "")
+                if command == [
+                    "docker",
+                    "container",
+                    "inspect",
+                    "--size",
+                    "stopped-1",
+                ]:
+                    value = [
+                        {
+                            "Id": "stopped-1",
+                            "Name": "/stopped",
+                            "Image": "image-stopped",
+                            "Config": {"Labels": {}},
+                            "State": {"Running": False},
+                            "Mounts": [],
+                            "NetworkSettings": {"Networks": {}},
+                        }
+                    ]
+                    return subprocess.CompletedProcess(command, 0, json.dumps(value), "")
+                if command == ["docker", "image", "ls", "-aq", "--no-trunc"]:
+                    return subprocess.CompletedProcess(command, 0, "image-stopped\n", "")
+                if command == ["docker", "image", "inspect", "image-stopped"]:
+                    value = [{"Id": "image-stopped", "RepoTags": ["kept:latest"], "Size": 100}]
+                    return subprocess.CompletedProcess(command, 0, json.dumps(value), "")
+                if command in (
+                    ["docker", "volume", "ls", "-q"],
+                    ["docker", "network", "ls", "-q", "--no-trunc"],
+                ):
+                    return subprocess.CompletedProcess(command, 0, "", "")
+                return subprocess.CompletedProcess(command, 1, "", "unexpected command")
+
+            execution = execute_manifest(
+                manifest,
+                policy,
+                {"docker-image-candidate"},
+                confirm_manifest_id=manifest["manifest_id"],
+                repo_root=str(base / "repo"),
+                home=str(base / "home"),
+                trash_dir=str(base),
+                allow_irreversible=True,
+                runner=runner,
+            )
+            self.assertEqual(execution["results"][0]["status"], "failed")
+            self.assertIn("blocks cleanup", execution["results"][0]["error"])
+            self.assertFalse(any(command[:3] == ["docker", "image", "rm"] for command in commands))
+
     def test_overlapping_filesystem_candidates_are_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -1127,6 +1324,77 @@ class ExecutionTests(unittest.TestCase):
             self.assertEqual(execution["results"][0]["status"], "failed")
             self.assertIn("irreversible", execution["results"][0]["error"])
             self.assertTrue(package.exists())
+
+    def test_android_avd_uses_exact_native_name_and_verifies_removal(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            home = base / "home"
+            avd = home / ".android" / "avd" / "Retired_Tablet.avd"
+            avd.mkdir(parents=True)
+            (avd / "userdata-qemu.img").write_bytes(b"userdata")
+            ini = avd.parent / "Retired_Tablet.ini"
+            ini.write_text("path=Retired_Tablet.avd\n", encoding="utf-8")
+            avdmanager = (
+                home
+                / "Library"
+                / "Android"
+                / "sdk"
+                / "cmdline-tools"
+                / "latest"
+                / "bin"
+                / "avdmanager"
+            )
+            avdmanager.parent.mkdir(parents=True)
+            avdmanager.write_text("synthetic tool", encoding="utf-8")
+            avdmanager.chmod(0o755)
+            retired = base / "retired-avd"
+            policy = make_policy(
+                str(home),
+                rules=[
+                    {
+                        "id": "cleanup-exact-avd",
+                        "decision": "cleanup",
+                        "selectors": {
+                            "paths": [str(avd)],
+                            "categories": ["android-avd"],
+                        },
+                    }
+                ],
+            )
+            manifest, candidate_id = _build_file_manifest(avd, policy, str(avd))
+            commands: list[list[str]] = []
+
+            def runner(command: list[str]) -> subprocess.CompletedProcess[str]:
+                commands.append(command)
+                expected = [
+                    str(avdmanager),
+                    "delete",
+                    "avd",
+                    "-n",
+                    "Retired_Tablet",
+                ]
+                if command == expected:
+                    avd.rename(retired)
+                    ini.unlink()
+                    return subprocess.CompletedProcess(command, 0, "deleted\n", "")
+                return subprocess.CompletedProcess(command, 1, "", "unexpected command")
+
+            execution = execute_manifest(
+                manifest,
+                policy,
+                {candidate_id},
+                confirm_manifest_id=manifest["manifest_id"],
+                repo_root=str(base / "repo"),
+                home=str(home),
+                trash_dir=str(base),
+                allow_irreversible=True,
+                runner=runner,
+            )
+            self.assertEqual(execution["results"][0]["status"], "completed")
+            self.assertEqual(commands, [[str(avdmanager), "delete", "avd", "-n", "Retired_Tablet"]])
+            verification = verify_execution(manifest, execution)
+            self.assertTrue(verification["outcomes"][0]["verified"])
+            self.assertEqual(verification["outcomes"][0]["reason"], "Android AVD is absent")
 
     def test_already_missing_filesystem_target_is_idempotent_skip(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

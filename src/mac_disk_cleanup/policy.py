@@ -13,6 +13,16 @@ from .util import digest, utc_now
 DECISIONS = {"protect", "review", "cleanup"}
 DECISION_PRIORITY = {"cleanup": 0, "review": 1, "protect": 2}
 
+# These are user-meaningful VS Code records, not ordinary disposable cache
+# entries. Keep this minimum in code so a permissive or accidentally broad
+# cleanup rule cannot bypass the retention window. Policy may require a longer
+# age, but never a shorter one.
+HARD_MIN_AGE_DAYS_BY_CATEGORY = {
+    "vscode-logs": 30,
+    "vscode-chat-history": 30,
+    "copilot-chat-history": 30,
+}
+
 HARD_PROTECTED_ROOTS = (
     "/",
     "/System",
@@ -165,6 +175,12 @@ def validate_policy_data(data: dict[str, Any]) -> None:
         raise PolicyError("docker must be a mapping")
     _string_list(docker.get("protected_compose_projects", []), "docker.protected_compose_projects")
     _string_list(docker.get("protected_resource_ids", []), "docker.protected_resource_ids")
+    if "cleanup_unreferenced_unlabeled_volumes" in docker and not isinstance(
+        docker["cleanup_unreferenced_unlabeled_volumes"], bool
+    ):
+        raise PolicyError(
+            "docker.cleanup_unreferenced_unlabeled_volumes must be true or false"
+        )
 
 
 @dataclass(frozen=True)
@@ -211,12 +227,29 @@ class Policy:
     def protected_resource_ids(self) -> set[str]:
         return set(self.data.get("docker", {}).get("protected_resource_ids", []))
 
+    @property
+    def cleanup_unreferenced_unlabeled_volumes(self) -> bool:
+        return bool(
+            self.data.get("docker", {}).get(
+                "cleanup_unreferenced_unlabeled_volumes", False
+            )
+        )
+
     def evaluate(self, item: dict[str, Any], *, now_timestamp: float | None = None) -> tuple[str, list[str]]:
         if item.get("hard_protected") or item.get("id") in self.protected_resource_ids:
             return "protect", ["hard-protection"]
         path = item.get("path")
         if isinstance(path, str) and is_hard_protected_path(path):
             return "protect", ["hard-protected-path"]
+        minimum_age_days = HARD_MIN_AGE_DAYS_BY_CATEGORY.get(str(item.get("category") or ""))
+        if minimum_age_days is not None:
+            mtime = item.get("mtime")
+            if not isinstance(mtime, (int, float)):
+                return "protect", [f"hard-minimum-age-{minimum_age_days}d-missing-mtime"]
+            now_value = now_timestamp if now_timestamp is not None else utc_now().timestamp()
+            age_days = max(0.0, (now_value - mtime) / 86400)
+            if age_days < minimum_age_days:
+                return "protect", [f"hard-minimum-age-{minimum_age_days}d"]
         matches: list[tuple[str, str]] = []
         for rule in self.data.get("rules", []):
             if _rule_matches(rule["selectors"], item, now_timestamp=now_timestamp):
